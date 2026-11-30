@@ -1,5 +1,5 @@
 import type { Config } from "@netlify/functions";
-import { getCaller, getRouterKey, getServiceClient, json, readModelSetting } from "../lib/server.ts";
+import { getCaller, getRouterKey, getServiceClient, json, readModelList, startWorker } from "../lib/server.ts";
 import { MAX_DOC_CHARS, MAX_JOB_CHARS, type Body } from "../lib/kpi.ts";
 
 // Starts a KPI generation job. Flow:
@@ -72,10 +72,11 @@ export default async (req: Request) => {
     if (error) console.error("generate-kpis: REFUND FAILED for tx", spend.transaction_id, error);
   };
 
-  const model = await readModelSetting(admin);
+  // Ordered list (primary + fallbacks) as configured by the admin.
+  const models = await readModelList(admin);
   const { data: job, error: jobError } = await admin
     .from("kpi_jobs")
-    .insert({ user_id: user.id, request, model, spend_tx: spend.transaction_id })
+    .insert({ user_id: user.id, request: { ...request, models }, model: models[0], spend_tx: spend.transaction_id })
     .select("id")
     .single();
   if (jobError || !job) {
@@ -86,14 +87,7 @@ export default async (req: Request) => {
 
   // Hand off to the background worker. It answers 202 right away.
   try {
-    const workerUrl = new URL("/api/generate-kpis-worker", req.url);
-    const res = await fetch(workerUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jobId: job.id }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok && res.status !== 202) throw new Error(`worker HTTP ${res.status}`);
+    await startWorker(req.url, job.id);
   } catch (err: any) {
     console.error("generate-kpis: could not start worker", err);
     await refund();
@@ -101,7 +95,7 @@ export default async (req: Request) => {
     return json(502, { error: "Gagal memulai proses AI. Token tidak dipotong." });
   }
 
-  return json(202, { jobId: job.id, status: "pending", model, balance: spend.balance });
+  return json(202, { jobId: job.id, status: "pending", models, balance: spend.balance });
 };
 
 // A job whose worker died (crash, platform kill) would otherwise keep the token.

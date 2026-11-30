@@ -61,9 +61,29 @@ export function getServiceClient(): SupabaseClient | null {
   return createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 
-export async function readModelSetting(client: SupabaseClient): Promise<string> {
-  const { data, error } = await client.from("app_settings").select("value").eq("key", "ai_model").maybeSingle();
+export const MAX_MODELS = 3;
+
+/** Ordered model list: app_settings.ai_models (array), else legacy ai_model (string), else default. */
+export async function readModelList(client: SupabaseClient): Promise<string[]> {
+  const { data, error } = await client.from("app_settings").select("key, value").in("key", ["ai_models", "ai_model"]);
   if (error) console.warn("app_settings read failed, using default model:", error.message);
-  const v = data?.value;
-  return typeof v === "string" && v.trim() ? v.trim() : DEFAULT_MODEL;
+  const byKey = new Map((data || []).map((r: any) => [r.key, r.value]));
+  const list = byKey.get("ai_models");
+  if (Array.isArray(list)) {
+    const models = [...new Set(list.filter((m: unknown): m is string => typeof m === "string" && m.trim() !== "").map(m => m.trim()))];
+    if (models.length) return models.slice(0, MAX_MODELS);
+  }
+  const single = byKey.get("ai_model");
+  return [typeof single === "string" && single.trim() ? single.trim() : DEFAULT_MODEL];
+}
+
+/** Hands a kpi_jobs row to the background worker, which answers 202 right away. */
+export async function startWorker(reqUrl: string, jobId: string): Promise<void> {
+  const res = await fetch(new URL("/api/generate-kpis-worker", reqUrl), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jobId }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok && res.status !== 202) throw new Error(`worker HTTP ${res.status}`);
 }

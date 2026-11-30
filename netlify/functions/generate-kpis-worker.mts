@@ -1,16 +1,20 @@
 import type { Config } from "@netlify/functions";
 import { getRouterKey, getServiceClient } from "../lib/server.ts";
-import { buildPrompt, callRouter, ModelError, type Body } from "../lib/kpi.ts";
+import { buildPrompt, generateWithFallback, minItemsFor, type Attempt, type Body } from "../lib/kpi.ts";
 
 // Background function (Netlify runs it for up to 15 minutes and answers the
 // caller with 202 immediately). Picks up one kpi_jobs row created by
-// /api/generate-kpis, calls the model and stores the result. On failure the
-// token spent for the job is refunded.
+// /api/generate-kpis (or an admin model test), tries the configured models in
+// order (primary, then fallbacks) and stores the result. If every model fails,
+// the token spent for the job is refunded.
 //
 // The endpoint is reachable from outside, but it only ever processes a job
 // that is still 'pending' (claimed atomically), so replaying it does nothing.
 
-const MODEL_TIMEOUT_MS = 13 * 60_000;
+const TOTAL_BUDGET_MS = 13 * 60_000;  // stale-job sweep refunds after 16 min
+const FIRST_MODEL_SHARE_MS = 6 * 60_000;
+
+type JobRequest = Body & { models?: string[]; test?: boolean };
 
 export default async (req: Request) => {
   const admin = getServiceClient();
@@ -37,10 +41,13 @@ export default async (req: Request) => {
     .maybeSingle();
   if (!claimed) return; // unknown, or already picked up
 
-  const fail = async (message: string) => {
+  const request = (claimed.request || {}) as JobRequest;
+  const models = Array.isArray(request.models) && request.models.length ? request.models : [claimed.model];
+
+  const fail = async (message: string, attempts: Attempt[]) => {
     const { data: marked } = await admin
       .from("kpi_jobs")
-      .update({ status: "error", error: message })
+      .update({ status: "error", error: message, result: { attempts } })
       .eq("id", jobId)
       .eq("status", "running")
       .select("id");
@@ -51,21 +58,21 @@ export default async (req: Request) => {
   };
 
   try {
-    const prompt = buildPrompt(claimed.request as Body);
-    const items = await callRouter(routerKey, claimed.model, prompt, MODEL_TIMEOUT_MS);
-    if (!items.length) {
-      await fail("Model tidak menghasilkan KPI. Token tidak dipotong, silakan coba lagi.");
-      return;
-    }
+    const { items, model, attempts } = await generateWithFallback(routerKey, models, buildPrompt(request), {
+      totalMs: TOTAL_BUDGET_MS,
+      firstShareMs: FIRST_MODEL_SHARE_MS,
+      minItems: minItemsFor(request.limit),
+    });
     await admin
       .from("kpi_jobs")
-      .update({ status: "done", result: { items } })
+      .update({ status: "done", model, result: { items, model, attempts } })
       .eq("id", jobId)
       .eq("status", "running");
   } catch (err: any) {
-    console.error("generate-kpis-worker: model error", err);
-    const msg = err instanceof ModelError ? err.message : (err?.message || "Gagal menghubungi layanan AI.");
-    await fail(`${msg} Token tidak dipotong.`);
+    console.error("generate-kpis-worker: all models failed", err);
+    const attempts: Attempt[] = Array.isArray(err?.attempts) ? err.attempts : [];
+    const suffix = claimed.spend_tx ? " Token tidak dipotong." : "";
+    await fail(`${err?.message || "Gagal menghubungi layanan AI."}${suffix}`, attempts);
   }
 };
 

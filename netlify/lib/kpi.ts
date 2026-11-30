@@ -130,8 +130,13 @@ export function buildPrompt({ jobDescription = "", documentText, isTaskBasedMode
 
 
 export class ModelError extends Error {
-  constructor(message: string, public status = 502) {
+  status: number;
+  /** true when trying another model cannot help (bad/missing router key). */
+  fatal: boolean;
+  constructor(message: string, status = 502, fatal = false) {
     super(message);
+    this.status = status;
+    this.fatal = fatal;
   }
 }
 
@@ -177,7 +182,7 @@ export async function callRouter(apiKey: string, model: string, prompt: string, 
         console.warn(`generate-kpis: ${model} rejected ${(response_format as any).type}, falling back`);
         continue;
       }
-      throw new ModelError(`Layanan AI menolak permintaan (${lastError})`);
+      throw new ModelError(`Layanan AI menolak permintaan (${lastError})`, 502, res.status === 401 || res.status === 403);
     }
 
     let data: any;
@@ -221,5 +226,71 @@ function parseItems(content: string): any[] | null {
     }
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Result validation + ordered model fallback
+
+const REQUIRED_TEXT_FIELDS = ["kpiName", "perspective", "definition", "formula", "unit"] as const;
+
+const isFilled = (v: unknown) => typeof v === "string" ? v.trim().length > 0 : typeof v === "number";
+
+/** Keeps only KPIs with the essential fields filled in. */
+export function cleanItems(items: any[]): any[] {
+  return items.filter(it => it && typeof it === "object" && REQUIRED_TEXT_FIELDS.every(k => isFilled(it[k])));
+}
+
+/** Smallest acceptable KPI count for a request (the prompt asks for at least 10). */
+export function minItemsFor(limit?: number): number {
+  return Math.max(1, Math.min(5, limit ?? 5));
+}
+
+export type Attempt = { model: string; ok: boolean; ms: number; items?: number; error?: string };
+
+/**
+ * Tries each model in order until one returns enough valid KPIs.
+ * The time budget is shared: the first model gets up to `firstShareMs`,
+ * later ones split what is left. A bad router key (401/403) stops at once.
+ */
+export async function generateWithFallback(
+  apiKey: string,
+  models: string[],
+  prompt: string,
+  opts: { totalMs: number; firstShareMs: number; minItems: number },
+): Promise<{ items: any[]; model: string; attempts: Attempt[] }> {
+  const attempts: Attempt[] = [];
+  const deadline = Date.now() + opts.totalMs;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const remaining = deadline - Date.now();
+    if (remaining < 15_000) break;
+    const left = models.length - i;
+    const budget = i === 0 && left > 1 ? Math.min(opts.firstShareMs, remaining) : Math.floor(remaining / left);
+
+    const started = Date.now();
+    try {
+      const raw = await callRouter(apiKey, model, prompt, budget);
+      const items = cleanItems(raw);
+      if (items.length >= opts.minItems) {
+        attempts.push({ model, ok: true, ms: Date.now() - started, items: items.length });
+        return { items, model, attempts };
+      }
+      attempts.push({
+        model, ok: false, ms: Date.now() - started, items: items.length,
+        error: `Hasil tidak lengkap: ${items.length} KPI valid dari ${raw.length} (minimal ${opts.minItems}).`,
+      });
+    } catch (err: any) {
+      attempts.push({ model, ok: false, ms: Date.now() - started, error: String(err?.message || err).slice(0, 400) });
+      if (err instanceof ModelError && err.fatal) break;
+    }
+    console.warn(`kpi: model ${model} failed, ${models.length - i - 1} fallback(s) left`, attempts[attempts.length - 1]);
+  }
+
+  const last = attempts[attempts.length - 1];
+  const tried = attempts.map(a => a.model).join(" → ") || "(tidak ada)";
+  const err = new ModelError(`Semua model gagal (${tried}). ${last?.error || ""}`.trim());
+  (err as any).attempts = attempts;
+  throw err;
 }
 

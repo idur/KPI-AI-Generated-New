@@ -1,5 +1,5 @@
 import type { Config } from "@netlify/functions";
-import { DEFAULT_MODEL, getCaller, getRouterKey, json, readModelSetting, ROUTER_BASE_URL } from "../lib/server.ts";
+import { DEFAULT_MODEL, getCaller, getRouterKey, json, MAX_MODELS, readModelList, ROUTER_BASE_URL } from "../lib/server.ts";
 
 // Admin-only: lists the chat models the router exposes FOR ROUTER_API_KEY
 // (so the key's own model filter in the router decides what appears here),
@@ -50,8 +50,9 @@ export default async (req: Request) => {
     }))
     .sort((a: any, b: any) => a.id.localeCompare(b.id));
 
-  const current = await readModelSetting(caller.userClient);
-  return json(200, { models, current, defaultModel: DEFAULT_MODEL });
+  // Ordered list: [primary, fallback 1, fallback 2]
+  const current = await readModelList(caller.userClient);
+  return json(200, { models, current, defaultModel: DEFAULT_MODEL, maxModels: MAX_MODELS });
 };
 
 export const config: Config = {
