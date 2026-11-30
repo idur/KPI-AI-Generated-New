@@ -14,18 +14,10 @@ export const generateKPIsFromJobDescription = async (
 ): Promise<KPI[]> => {
 
   // --- API KEY RETRIEVAL ---
-  let apiKey: string | undefined;
-
-  // Safe access for Vite replacement
-  try {
-    // @ts-ignore
-    if (import.meta && import.meta.env) {
-      // @ts-ignore
-      apiKey = import.meta.env.VITE_GEMINI_API_KEY || import.meta.env.VITE_API_KEY;
-    }
-  } catch (e) {
-    console.warn("Failed to access env vars for API Key");
-  }
+  // Access each variable by its full name only. Referencing `import.meta.env`
+  // as a whole object makes Vite inline EVERY VITE_* variable into the bundle.
+  const apiKey: string | undefined =
+    import.meta.env.VITE_GEMINI_API_KEY || import.meta.env.VITE_API_KEY;
 
   if (!apiKey) {
     throw new Error("API Key is missing. Please check your App Settings or Environment Variables.");
