@@ -11,6 +11,33 @@ export class GenerateError extends Error {
   }
 }
 
+const POLL_INTERVAL_MS = 3000;
+const POLL_TIMEOUT_MS = 15 * 60_000;
+
+const waitForJob = async (jobId: unknown): Promise<any[]> => {
+  if (typeof jobId !== 'string') throw new GenerateError('Respons server tidak valid.', 500);
+  const started = Date.now();
+  while (Date.now() - started < POLL_TIMEOUT_MS) {
+    await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
+    const { data, error } = await supabase
+      .from('kpi_jobs')
+      .select('status, result, error')
+      .eq('id', jobId)
+      .maybeSingle();
+    if (error) {
+      console.warn('[KPI job] poll failed, retrying:', error.message);
+      continue;
+    }
+    if (data?.status === 'done') {
+      return Array.isArray(data.result?.items) ? data.result.items : [];
+    }
+    if (data?.status === 'error') {
+      throw new GenerateError(data.error || 'Gagal menghasilkan KPI. Token tidak dipotong.', 502);
+    }
+  }
+  throw new GenerateError('Proses AI terlalu lama. Jika gagal, token akan dikembalikan otomatis saat Anda generate berikutnya.', 504);
+};
+
 export const generateKPIsFromJobDescription = async (
   jobDescription: string,
   doc?: { text: string; name?: string } | null,
@@ -51,7 +78,11 @@ export const generateKPIsFromJobDescription = async (
       throw new GenerateError(payload?.error || `Gagal menghasilkan KPI (HTTP ${res.status}).`, res.status, payload?.code);
     }
 
-    const rawData: any[] = Array.isArray(payload?.items) ? payload.items : [];
+    // The server answers 202 with a job id; the model runs in a background
+    // function and we poll our own kpi_jobs row (RLS: own rows only).
+    const rawData: any[] = Array.isArray(payload?.items)
+      ? payload.items
+      : await waitForJob(payload?.jobId);
 
     // Transform into internal KPI interface
     const finalKPIs = rawData.map((item: any) => {
