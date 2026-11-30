@@ -3,8 +3,8 @@
 --
 --   companies            name, industry, vision, mission
 --   org_units            flexible tree inside a company (Direktorat > Departemen > Divisi > ...)
---   company_documents    RJPP / RKAP / strategy text (pasted or extracted from a text PDF)
---                        + an AI summary that generation actually reads
+--   company_documents    RJPP / RKAP / strategy text pasted by the user; generation
+--                        reads it as is (no AI processing, so no extra cost)
 --   user_library         gains company_id / org_unit_id tags
 
 -- ---------------------------------------------------------------- companies
@@ -80,13 +80,8 @@ create table if not exists public.company_documents (
   company_id      uuid not null references public.companies(id) on delete cascade,
   kind            text not null default 'strategy' check (kind in ('rjpp', 'rkap', 'strategy', 'other')),
   title           text not null check (char_length(title) between 1 and 200),
-  file_name       text,
-  content         text not null check (char_length(content) between 1 and 600000),
+  content         text not null check (char_length(content) between 1 and 20000),
   content_chars   integer generated always as (char_length(content)) stored,
-  summary         text check (char_length(summary) <= 20000),
-  summary_status  text not null default 'pending' check (summary_status in ('pending', 'running', 'done', 'error')),
-  summary_error   text,
-  summary_model   text,
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
 );
@@ -103,7 +98,7 @@ drop trigger if exists company_documents_updated_at on public.company_documents;
 create trigger company_documents_updated_at before update on public.company_documents
   for each row execute function public.update_updated_at_column();
 
--- At most 10 strategy documents per company (summaries are paid by the app).
+-- At most 10 strategy documents per company (their text goes into every generate prompt).
 create or replace function public.company_documents_limit()
 returns trigger
 language plpgsql

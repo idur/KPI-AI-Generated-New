@@ -1,17 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-    Building2, Plus, Trash2, Save, Loader2, FileText, Upload, RefreshCw, ChevronDown, ChevronRight,
-    Network, Pencil, X, Check, AlertTriangle, CheckCircle2,
-} from 'lucide-react';
+import { Building2, Plus, Trash2, Save, Loader2, FileText, Network, Pencil, X, Check } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
-import { extractDocumentText } from '../../services/documentText';
 import {
     Company, CompanyDocument, DocumentKind, DOCUMENT_KIND_LABEL, OrgUnit, UNIT_LEVELS,
+    MAX_CONTEXT_CHARS, MAX_DOCUMENT_CHARS, MAX_DOCUMENTS,
     addDocument, createCompany, createUnit, deleteCompany, deleteDocument, deleteUnit, flattenUnits,
-    listCompanies, listDocuments, listUnits, saveDocumentSummary, startDocumentSummary, updateCompany, updateUnit,
+    listCompanies, listDocuments, listUnits, updateCompany, updateDocument, updateUnit,
 } from '../../services/orgService';
-
-const MAX_DOC_CHARS = 600_000;
 
 const inputCls = 'w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-400';
 const btnCls = 'inline-flex items-center gap-1.5 px-3 py-2 text-sm rounded-lg font-medium transition-colors disabled:opacity-50';
@@ -104,41 +99,71 @@ const CompanyProfile: React.FC<{ company: Company; onSaved: (c: Company) => void
 };
 
 // ---------------------------------------------------------------- documents
+// Strategy text pasted by the user (RJPP, RKAP, ...). Saved as is and read
+// directly by the AI at generate time, so nothing extra is consumed here.
 
-const statusChip = (d: CompanyDocument) => {
-    if (d.summaryStatus === 'done') return <span className="inline-flex items-center gap-1 text-xs text-green-700"><CheckCircle2 className="w-3.5 h-3.5" /> Ringkasan siap</span>;
-    if (d.summaryStatus === 'error') return <span className="inline-flex items-center gap-1 text-xs text-red-700"><AlertTriangle className="w-3.5 h-3.5" /> Ringkasan gagal</span>;
-    return <span className="inline-flex items-center gap-1 text-xs text-amber-700"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Sedang diringkas AI…</span>;
+type DocDraft = { kind: DocumentKind; title: string; content: string };
+
+const DocumentEditor: React.FC<{
+    draft: DocDraft;
+    onChange: (d: DocDraft) => void;
+    onCancel: () => void;
+    onSave: () => void;
+    saving: boolean;
+    saveLabel: string;
+}> = ({ draft, onChange, onCancel, onSave, saving, saveLabel }) => {
+    const over = draft.content.length > MAX_DOCUMENT_CHARS;
+    return (
+        <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-[160px_1fr] gap-3">
+                <select className={inputCls} value={draft.kind} onChange={e => onChange({ ...draft, kind: e.target.value as DocumentKind })}>
+                    {(Object.keys(DOCUMENT_KIND_LABEL) as DocumentKind[]).map(k => <option key={k} value={k}>{DOCUMENT_KIND_LABEL[k]}</option>)}
+                </select>
+                <input className={inputCls} placeholder="Judul, mis. Sasaran Strategis RJPP 2025–2029" value={draft.title} onChange={e => onChange({ ...draft, title: e.target.value })} />
+            </div>
+            <textarea
+                className={`${inputCls} h-56 resize-y`}
+                placeholder="Tempel bagian dokumen yang relevan untuk KPI: sasaran strategis, target (angka & tahun), inisiatif/program per fungsi, KPI korporat..."
+                value={draft.content}
+                onChange={e => onChange({ ...draft, content: e.target.value })}
+            />
+            <div className="flex items-center justify-between gap-2">
+                <span className={`text-xs ${over ? 'text-red-600 font-medium' : 'text-slate-500'}`}>
+                    {draft.content.length.toLocaleString('id-ID')} / {MAX_DOCUMENT_CHARS.toLocaleString('id-ID')} karakter
+                    {over && ' – terlalu panjang, ringkas atau ambil bagian yang paling relevan'}
+                </span>
+                <div className="flex gap-2">
+                    <button onClick={onCancel} className={`${btnCls} border border-slate-300 hover:bg-white`}>Batal</button>
+                    <button
+                        onClick={onSave}
+                        disabled={saving || over || !draft.title.trim() || !draft.content.trim()}
+                        className={`${btnCls} text-white bg-brand-600 hover:bg-brand-700`}
+                    >
+                        {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} {saveLabel}
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
 };
 
 const DocumentRow: React.FC<{ doc: CompanyDocument; onChanged: () => void }> = ({ doc, onChanged }) => {
     const { success, error: toastError } = useToast();
-    const [open, setOpen] = useState(false);
-    const [draft, setDraft] = useState(doc.summary || '');
-    const [busy, setBusy] = useState(false);
-    useEffect(() => setDraft(doc.summary || ''), [doc.summary]);
+    const [draft, setDraft] = useState<DocDraft | null>(null);
+    const [saving, setSaving] = useState(false);
 
-    const resummarize = async () => {
-        setBusy(true);
+    const save = async () => {
+        if (!draft) return;
+        setSaving(true);
         try {
-            await startDocumentSummary(doc.id);
+            await updateDocument(doc.id, { kind: draft.kind, title: draft.title.trim(), content: draft.content.trim() });
+            success('Dokumen disimpan.');
+            setDraft(null);
             onChanged();
         } catch (e: any) {
             toastError(e.message);
         } finally {
-            setBusy(false);
-        }
-    };
-    const saveSummary = async () => {
-        setBusy(true);
-        try {
-            await saveDocumentSummary(doc.id, draft);
-            success('Ringkasan disimpan.');
-            onChanged();
-        } catch (e: any) {
-            toastError(e.message);
-        } finally {
-            setBusy(false);
+            setSaving(false);
         }
     };
     const remove = async () => {
@@ -151,46 +176,24 @@ const DocumentRow: React.FC<{ doc: CompanyDocument; onChanged: () => void }> = (
         }
     };
 
+    if (draft) {
+        return <DocumentEditor draft={draft} onChange={setDraft} onCancel={() => setDraft(null)} onSave={save} saving={saving} saveLabel="Simpan" />;
+    }
+
     return (
-        <div className="border border-slate-200 rounded-lg">
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
-                <button type="button" onClick={() => setOpen(!open)} className="flex items-center gap-3 min-w-0 text-left">
-                    {open ? <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" /> : <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />}
+        <div className="border border-slate-200 rounded-lg px-4 py-3 flex items-start justify-between gap-3">
+            <div className="min-w-0">
+                <div className="flex items-center gap-2">
                     <span className="text-[11px] font-semibold uppercase bg-slate-100 text-slate-700 rounded px-1.5 py-0.5 shrink-0">{DOCUMENT_KIND_LABEL[doc.kind]}</span>
-                    <span className="min-w-0">
-                        <span className="block text-sm font-medium text-slate-900 truncate">{doc.title}</span>
-                        <span className="block text-xs text-slate-500">{doc.contentChars.toLocaleString('id-ID')} karakter{doc.fileName ? ` · ${doc.fileName}` : ''}</span>
-                    </span>
-                </button>
-                <div className="flex items-center gap-3 shrink-0">
-                    {statusChip(doc)}
-                    <button onClick={remove} className="p-1.5 text-slate-400 hover:text-red-600" title="Hapus"><Trash2 className="w-4 h-4" /></button>
+                    <span className="text-sm font-medium text-slate-900 truncate">{doc.title}</span>
                 </div>
+                <p className="text-xs text-slate-500 mt-1 line-clamp-2 whitespace-pre-line">{doc.content}</p>
+                <p className="text-[11px] text-slate-400 mt-1">{doc.content.length.toLocaleString('id-ID')} karakter</p>
             </div>
-            {open && (
-                <div className="px-4 pb-4 space-y-2 border-t border-slate-100 pt-3">
-                    {doc.summaryStatus === 'error' && <p className="text-xs text-red-700">{doc.summaryError}</p>}
-                    {(doc.summaryStatus === 'pending' || doc.summaryStatus === 'running') ? (
-                        <p className="text-sm text-slate-500">AI sedang membaca dokumen. Biasanya 1–3 menit tergantung panjang dokumen.</p>
-                    ) : (
-                        <>
-                            <p className="text-xs text-slate-500">
-                                Ringkasan inilah yang dibaca AI saat generate KPI. Anda boleh mengeditnya (mis. menambah sasaran yang penting).
-                                {doc.summaryModel && <> Dibuat oleh <span className="font-mono">{doc.summaryModel}</span>.</>}
-                            </p>
-                            <textarea className={`${inputCls} h-64 resize-y font-mono text-xs`} value={draft} onChange={e => setDraft(e.target.value)} />
-                            <div className="flex justify-end gap-2">
-                                <button onClick={resummarize} disabled={busy} className={`${btnCls} border border-slate-300 hover:bg-slate-50`}>
-                                    <RefreshCw className="w-4 h-4" /> Ringkas ulang
-                                </button>
-                                <button onClick={saveSummary} disabled={busy || !draft.trim() || draft === (doc.summary || '')} className={`${btnCls} text-white bg-brand-600 hover:bg-brand-700`}>
-                                    <Save className="w-4 h-4" /> Simpan ringkasan
-                                </button>
-                            </div>
-                        </>
-                    )}
-                </div>
-            )}
+            <div className="flex items-center gap-1 shrink-0">
+                <button title="Edit" onClick={() => setDraft({ kind: doc.kind, title: doc.title, content: doc.content })} className="p-1.5 text-slate-500 hover:text-brand-600"><Pencil className="w-4 h-4" /></button>
+                <button title="Hapus" onClick={remove} className="p-1.5 text-slate-500 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
+            </div>
         </div>
     );
 };
@@ -198,12 +201,7 @@ const DocumentRow: React.FC<{ doc: CompanyDocument; onChanged: () => void }> = (
 const CompanyDocuments: React.FC<{ companyId: string }> = ({ companyId }) => {
     const { success, error: toastError } = useToast();
     const [docs, setDocs] = useState<CompanyDocument[]>([]);
-    const [adding, setAdding] = useState(false);
-    const [kind, setKind] = useState<DocumentKind>('rjpp');
-    const [title, setTitle] = useState('');
-    const [mode, setMode] = useState<'file' | 'text'>('file');
-    const [text, setText] = useState('');
-    const [file, setFile] = useState<File | null>(null);
+    const [draft, setDraft] = useState<DocDraft | null>(null);
     const [saving, setSaving] = useState(false);
 
     const load = async () => {
@@ -213,36 +211,17 @@ const CompanyDocuments: React.FC<{ companyId: string }> = ({ companyId }) => {
             toastError(e.message);
         }
     };
-    useEffect(() => { load(); }, [companyId]);
+    useEffect(() => { load(); setDraft(null); }, [companyId]);
 
-    // Poll while a summary is being made.
-    const busy = docs.some(d => d.summaryStatus === 'pending' || d.summaryStatus === 'running');
-    useEffect(() => {
-        if (!busy) return;
-        const t = setInterval(load, 4000);
-        return () => clearInterval(t);
-    }, [busy, companyId]);
+    const total = docs.reduce((n, d) => n + d.content.length, 0);
 
-    const reset = () => {
-        setAdding(false); setTitle(''); setText(''); setFile(null); setMode('file'); setKind('rjpp');
-    };
-
-    const submit = async () => {
-        if (!title.trim()) return toastError('Judul dokumen wajib diisi.');
+    const add = async () => {
+        if (!draft) return;
         setSaving(true);
         try {
-            let content = text.trim();
-            if (mode === 'file') {
-                if (!file) throw new Error('Pilih file PDF atau TXT.');
-                content = await extractDocumentText(file, MAX_DOC_CHARS);
-                if (!content) {
-                    throw new Error('Teks tidak dapat dibaca dari file ini. Kemungkinan PDF hasil scan/gambar. Gunakan PDF berisi teks, atau tempel teksnya.');
-                }
-            }
-            if (!content) throw new Error('Isi dokumen kosong.');
-            await addDocument({ companyId, kind, title, fileName: mode === 'file' ? file?.name : null, content: content.slice(0, MAX_DOC_CHARS) });
-            success('Dokumen ditambahkan. AI sedang membuat ringkasannya.');
-            reset();
+            await addDocument({ companyId, ...draft });
+            success('Dokumen disimpan.');
+            setDraft(null);
             load();
         } catch (e: any) {
             toastError(e.message);
@@ -255,46 +234,33 @@ const CompanyDocuments: React.FC<{ companyId: string }> = ({ companyId }) => {
         <Section
             title="Dokumen Strategi"
             icon={<FileText className="w-4 h-4 text-brand-600" />}
-            hint="RJPP, RKAP atau rencana strategis (teks atau PDF berisi teks, bukan hasil scan). AI membuat ringkasan yang dipakai saat generate."
-            action={!adding && (
-                <button onClick={() => setAdding(true)} disabled={docs.length >= 10} className={`${btnCls} text-brand-700 bg-brand-50 hover:bg-brand-100`}>
-                    <Plus className="w-4 h-4" /> Tambah dokumen
+            hint="Tempel teks dari RJPP, RKAP atau rencana strategis. Teks disimpan apa adanya dan dibaca AI setiap kali generate KPI untuk perusahaan ini."
+            action={!draft && (
+                <button onClick={() => setDraft({ kind: 'rjpp', title: '', content: '' })} disabled={docs.length >= MAX_DOCUMENTS} className={`${btnCls} text-brand-700 bg-brand-50 hover:bg-brand-100`}>
+                    <Plus className="w-4 h-4" /> Tambah teks
                 </button>
             )}
         >
-            {adding && (
-                <div className="mb-4 p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
-                    <div className="grid grid-cols-1 md:grid-cols-[160px_1fr] gap-3">
-                        <select className={inputCls} value={kind} onChange={e => setKind(e.target.value as DocumentKind)}>
-                            {(Object.keys(DOCUMENT_KIND_LABEL) as DocumentKind[]).map(k => <option key={k} value={k}>{DOCUMENT_KIND_LABEL[k]}</option>)}
-                        </select>
-                        <input className={inputCls} placeholder="Judul, mis. RJPP 2025–2029" value={title} onChange={e => setTitle(e.target.value)} />
-                    </div>
-                    <div className="flex gap-2">
-                        <button type="button" onClick={() => setMode('file')} className={`${btnCls} ${mode === 'file' ? 'bg-brand-600 text-white' : 'border border-slate-300'}`}><Upload className="w-4 h-4" /> Unggah PDF/TXT</button>
-                        <button type="button" onClick={() => setMode('text')} className={`${btnCls} ${mode === 'text' ? 'bg-brand-600 text-white' : 'border border-slate-300'}`}><FileText className="w-4 h-4" /> Tempel teks</button>
-                    </div>
-                    {mode === 'file' ? (
-                        <input type="file" accept=".pdf,.txt,application/pdf,text/plain" onChange={e => setFile(e.target.files?.[0] || null)} className="block text-sm" />
-                    ) : (
-                        <textarea className={`${inputCls} h-40 resize-y`} placeholder="Tempel isi dokumen di sini..." value={text} onChange={e => setText(e.target.value)} />
-                    )}
-                    <div className="flex justify-end gap-2">
-                        <button onClick={reset} className={`${btnCls} border border-slate-300 hover:bg-white`}>Batal</button>
-                        <button onClick={submit} disabled={saving} className={`${btnCls} text-white bg-brand-600 hover:bg-brand-700`}>
-                            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Simpan & ringkas
-                        </button>
-                    </div>
+            {draft && (
+                <div className="mb-4">
+                    <DocumentEditor draft={draft} onChange={setDraft} onCancel={() => setDraft(null)} onSave={add} saving={saving} saveLabel="Simpan dokumen" />
                 </div>
             )}
-            {docs.length === 0 && !adding ? (
-                <p className="text-sm text-slate-500">Belum ada dokumen. Visi & misi saja sudah membantu; dokumen strategi membuat KPI lebih selaras dengan target perusahaan.</p>
+            {docs.length === 0 && !draft ? (
+                <p className="text-sm text-slate-500">Belum ada dokumen. Visi & misi saja sudah membantu; teks sasaran dan target strategis membuat KPI lebih selaras dengan perusahaan.</p>
             ) : (
                 <div className="space-y-2">
                     {docs.map(d => <DocumentRow key={d.id} doc={d} onChanged={load} />)}
                 </div>
             )}
-            {docs.length >= 10 && <p className="text-xs text-slate-500 mt-2">Maksimal 10 dokumen per perusahaan.</p>}
+            {docs.length > 0 && (
+                <p className={`text-xs mt-3 ${total > MAX_CONTEXT_CHARS ? 'text-amber-700' : 'text-slate-500'}`}>
+                    Total {total.toLocaleString('id-ID')} karakter dari {docs.length}/{MAX_DOCUMENTS} dokumen.
+                    {total > MAX_CONTEXT_CHARS
+                        ? ` AI hanya membaca sekitar ${MAX_CONTEXT_CHARS.toLocaleString('id-ID')} karakter konteks pertama per generate; ringkas atau hapus bagian yang kurang relevan.`
+                        : ' Makin ringkas dan relevan, makin fokus KPI yang dihasilkan.'}
+                </p>
+            )}
         </Section>
     );
 };

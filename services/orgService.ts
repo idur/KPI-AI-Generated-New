@@ -27,14 +27,14 @@ export interface CompanyDocument {
     companyId: string;
     kind: DocumentKind;
     title: string;
-    fileName: string | null;
-    contentChars: number;
-    summary: string | null;
-    summaryStatus: 'pending' | 'running' | 'done' | 'error';
-    summaryError: string | null;
-    summaryModel: string | null;
+    content: string;
     createdAt: string;
 }
+
+/** Limits, mirrored from the database / server. */
+export const MAX_DOCUMENT_CHARS = 20_000;
+export const MAX_DOCUMENTS = 10;
+export const MAX_CONTEXT_CHARS = 60_000;
 
 export const DOCUMENT_KIND_LABEL: Record<DocumentKind, string> = {
     rjpp: 'RJPP',
@@ -174,63 +174,34 @@ export const resolveUnitPath = async (companyId: string, path: string[], units: 
 };
 
 // ----------------------------------------------------------------- documents
-
-const DOC_COLUMNS = 'id, company_id, kind, title, file_name, content_chars, summary, summary_status, summary_error, summary_model, created_at';
+// Plain text pasted by the user; generation reads it as is (no AI processing).
 
 const toDoc = (r: any): CompanyDocument => ({
-    id: r.id, companyId: r.company_id, kind: r.kind, title: r.title, fileName: r.file_name,
-    contentChars: r.content_chars ?? 0, summary: r.summary, summaryStatus: r.summary_status,
-    summaryError: r.summary_error, summaryModel: r.summary_model, createdAt: r.created_at,
+    id: r.id, companyId: r.company_id, kind: r.kind, title: r.title, content: r.content, createdAt: r.created_at,
 });
 
 export const listDocuments = async (companyId: string): Promise<CompanyDocument[]> => {
     const { data, error } = await supabase
         .from('company_documents')
-        .select(DOC_COLUMNS)
+        .select('id, company_id, kind, title, content, created_at')
         .eq('company_id', companyId)
         .order('created_at');
     fail(error);
     return (data || []).map(toDoc);
 };
 
-export const startDocumentSummary = async (documentId: string): Promise<void> => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session?.access_token) throw new Error('Sesi tidak ditemukan. Silakan login ulang.');
-    const res = await fetch('/api/company-doc-summarize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-        body: JSON.stringify({ documentId }),
-    });
-    if (!res.ok) {
-        const payload = await res.json().catch(() => ({}));
-        throw new Error(payload?.error || `Gagal memulai ringkasan (HTTP ${res.status}).`);
-    }
-};
-
-export const addDocument = async (d: { companyId: string; kind: DocumentKind; title: string; fileName?: string | null; content: string }): Promise<CompanyDocument> => {
+export const addDocument = async (d: { companyId: string; kind: DocumentKind; title: string; content: string }): Promise<CompanyDocument> => {
     const { data, error } = await supabase
         .from('company_documents')
-        .insert({
-            company_id: d.companyId,
-            kind: d.kind,
-            title: d.title.trim(),
-            file_name: d.fileName || null,
-            content: d.content,
-        })
-        .select(DOC_COLUMNS)
+        .insert({ company_id: d.companyId, kind: d.kind, title: d.title.trim(), content: d.content.trim() })
+        .select('id, company_id, kind, title, content, created_at')
         .single();
     fail(error);
-    const doc = toDoc(data);
-    await startDocumentSummary(doc.id);
-    return doc;
+    return toDoc(data);
 };
 
-/** Saves a user-edited summary; that text is what generation reads. */
-export const saveDocumentSummary = async (id: string, summary: string): Promise<void> => {
-    const { error } = await supabase
-        .from('company_documents')
-        .update({ summary: summary.trim(), summary_status: 'done', summary_error: null })
-        .eq('id', id);
+export const updateDocument = async (id: string, patch: { kind?: DocumentKind; title?: string; content?: string }): Promise<void> => {
+    const { error } = await supabase.from('company_documents').update(patch).eq('id', id);
     fail(error);
 };
 

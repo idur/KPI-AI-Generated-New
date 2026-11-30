@@ -90,7 +90,7 @@ export const OrgContextPicker: React.FC<Props> = ({ value, onChange, onManage, d
             </div>
             {value.companyId && (
                 <p className="text-xs text-slate-500 mt-2">
-                    AI akan membaca {companyHasContext ? 'visi, misi, ' : ''}ringkasan dokumen strategi{value.unitId ? ' dan fungsi unit' : ''} perusahaan ini,
+                    AI akan membaca {companyHasContext ? 'visi, misi, ' : ''}dokumen strategi{value.unitId ? ' dan fungsi unit' : ''} perusahaan ini,
                     lalu KPI di-tag ke <span className="font-medium text-slate-700">{value.unitPath || value.companyName}</span>.
                 </p>
             )}
