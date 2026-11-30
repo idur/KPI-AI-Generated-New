@@ -44,51 +44,17 @@ const waitForJob = async (jobId: unknown, onPartial?: (items: any[]) => void): P
   throw new GenerateError('Proses AI terlalu lama. Jika gagal, token akan dikembalikan otomatis saat Anda generate berikutnya.', 504);
 };
 
-export const generateKPIsFromJobDescription = async (
-  jobDescription: string,
-  doc?: { text: string; name?: string } | null,
-  isTaskBasedMode: boolean = false,
-  limit?: number,
-  language: 'id' | 'en' = 'id',
-  onProgress?: (kpis: KPI[]) => void,
-  forcedJobLabel?: string, // New optional parameter
-  framework: 'bsc' | 'general' = 'bsc'
-): Promise<KPI[]> => {
-
-  // The model is called server-side by the Netlify Function at /api/generate-kpis
-  // (LLM router, model chosen by the admin). That function also deducts the
-  // token, so the browser never touches balances or API keys.
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session?.access_token) {
-    throw new Error("Silakan login terlebih dahulu untuk menghasilkan KPI.");
-  }
-
-  try {
-    const res = await fetch('/api/generate-kpis', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
-      body: JSON.stringify({
-        jobDescription,
-        documentText: doc?.text || null,
-        documentName: forcedJobLabel || doc?.name || null,
-        isTaskBasedMode,
-        limit,
-        language,
-        framework,
-      }),
-    });
-
-    const payload = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new GenerateError(payload?.error || `Gagal menghasilkan KPI (HTTP ${res.status}).`, res.status, payload?.code);
-    }
-
-    // Transform into internal KPI interface. Partial results get ids derived
-    // from their position so cards keep their identity between polls.
-    const toKPIs = (rawData: any[], partial = false): KPI[] => rawData.map((item: any, index: number) => {
+/**
+ * Converts raw model output into the app's KPI objects. Also used to reopen a
+ * past generation from the history page. Partial results get ids derived from
+ * their position so cards keep their identity between polls.
+ */
+export const mapRawKPIs = (
+  rawData: any[],
+  opts: { jobDescription: string; isTaskBasedMode?: boolean; forcedJobLabel?: string; partial?: boolean },
+): KPI[] => {
+  const { jobDescription, isTaskBasedMode = false, forcedJobLabel, partial = false } = opts;
+  return rawData.map((item: any, index: number) => {
       // Determine Job Description Label
       let jobDescLabel = "Uploaded Document";
 
@@ -132,6 +98,52 @@ export const generateKPIsFromJobDescription = async (
         scoringSystem: item.scoringSystem
       };
     });
+};
+
+export const generateKPIsFromJobDescription = async (
+  jobDescription: string,
+  doc?: { text: string; name?: string } | null,
+  isTaskBasedMode: boolean = false,
+  limit?: number,
+  language: 'id' | 'en' = 'id',
+  onProgress?: (kpis: KPI[]) => void,
+  forcedJobLabel?: string, // New optional parameter
+  framework: 'bsc' | 'general' = 'bsc'
+): Promise<KPI[]> => {
+
+  // The model is called server-side by the Netlify Function at /api/generate-kpis
+  // (LLM router, model chosen by the admin). That function also deducts the
+  // token, so the browser never touches balances or API keys.
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.access_token) {
+    throw new Error("Silakan login terlebih dahulu untuk menghasilkan KPI.");
+  }
+
+  try {
+    const res = await fetch('/api/generate-kpis', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({
+        jobDescription,
+        documentText: doc?.text || null,
+        documentName: forcedJobLabel || doc?.name || null,
+        isTaskBasedMode,
+        limit,
+        language,
+        framework,
+      }),
+    });
+
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new GenerateError(payload?.error || `Gagal menghasilkan KPI (HTTP ${res.status}).`, res.status, payload?.code);
+    }
+
+    const toKPIs = (rawData: any[], partial = false): KPI[] =>
+      mapRawKPIs(rawData, { jobDescription, isTaskBasedMode, forcedJobLabel, partial });
 
     // The server answers 202 with a job id; the model runs in a background
     // function and we poll our own kpi_jobs row (RLS: own rows only),

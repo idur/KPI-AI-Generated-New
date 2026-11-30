@@ -414,6 +414,17 @@ function AppContent() {
     window.scrollTo(0, 0);
   };
 
+  // Reopen a past generation (from the History page) in the KPI dashboard.
+  const handleOpenGeneration = (generated: KPI[], title: string) => {
+    setKpis(generated);
+    setMasterKpis(generated);
+    setCurrentJobTitle(title);
+    setCurrentLibraryId(null); // not a library entry; saving creates a new one
+    setError(null);
+    changeMode(AppMode.AI_GENERATOR);
+    window.scrollTo(0, 0);
+  };
+
   const handleDeleteLibraryItem = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
     const itemToDelete = libraryItems.find(item => item.id === id);
@@ -676,7 +687,7 @@ function AppContent() {
 
         {/* --- TOKEN HISTORY MODE --- */}
         {mode === AppMode.TOKEN_HISTORY && (
-          <TokenHistory />
+          <TokenHistory onOpenResult={handleOpenGeneration} />
         )}
 
         {/* --- ADMIN MODE --- */}
