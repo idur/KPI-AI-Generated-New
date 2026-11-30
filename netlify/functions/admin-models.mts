@@ -8,7 +8,7 @@ import { DEFAULT_MODEL, getCaller, json, readModelSetting, ROUTER_BASE_URL } fro
 export default async (req: Request) => {
   if (req.method !== "GET") return json(405, { error: "Method not allowed" });
 
-  const routerKey = process.env.ROUTER_API_KEY;
+  const routerKey = process.env.ROUTER_API_KEY?.trim();
   if (!routerKey) return json(500, { error: "ROUTER_API_KEY belum di-set di server." });
 
   const caller = await getCaller(req);

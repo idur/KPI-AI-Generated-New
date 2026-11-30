@@ -12,11 +12,21 @@ export const json = (status: number, data: unknown) =>
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 
-const env = () => ({
-  url: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL,
-  anonKey: process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY,
-  serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
-});
+// Trim whitespace and stray quotes that often sneak in when pasting into the Netlify UI.
+const clean = (v: string | undefined) => v?.trim().replace(/^["']|["']$/g, "").trim() || undefined;
+
+const env = () => {
+  const url = clean(process.env.SUPABASE_URL) || clean(process.env.VITE_SUPABASE_URL);
+  if (url && !/^https?:\/\/[^\s]+$/i.test(url)) {
+    console.error("SUPABASE_URL is not a valid http(s) URL (expected https://<ref>.supabase.co)");
+    return { url: undefined, anonKey: undefined, serviceKey: undefined };
+  }
+  return {
+    url: url?.replace(/\/+$/, ""),
+    anonKey: clean(process.env.SUPABASE_ANON_KEY) || clean(process.env.VITE_SUPABASE_ANON_KEY),
+    serviceKey: clean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+  };
+};
 
 /** Verifies the caller's Supabase session. Returns a client acting as that user. */
 export async function getCaller(req: Request): Promise<

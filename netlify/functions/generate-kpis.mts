@@ -232,7 +232,7 @@ function parseItems(content: string): any[] | null {
 export default async (req: Request) => {
   if (req.method !== "POST") return json(405, { error: "Method not allowed" });
 
-  const routerKey = process.env.ROUTER_API_KEY;
+  const routerKey = process.env.ROUTER_API_KEY?.trim();
   const admin = getServiceClient();
   if (!routerKey || !admin) {
     console.error("generate-kpis: missing ROUTER_API_KEY or SUPABASE_SERVICE_ROLE_KEY");
