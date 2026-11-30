@@ -140,7 +140,17 @@ export class ModelError extends Error {
   }
 }
 
-export async function callRouter(apiKey: string, model: string, prompt: string, timeoutMs: number): Promise<any[]> {
+const MAX_OUTPUT_TOKENS = 16_000;
+
+export type RouterResult = { items: any[]; truncated: boolean };
+
+/**
+ * One model call. Asks for structured JSON (json_schema -> json_object -> plain
+ * text, depending on what the model accepts) with an explicit max_tokens, which
+ * is dropped if the model rejects it. If the answer is cut off at the token
+ * limit, the complete KPIs are salvaged and `truncated` is set.
+ */
+export async function callRouter(apiKey: string, model: string, prompt: string, timeoutMs: number): Promise<RouterResult> {
   const formats: Array<Record<string, unknown> | null> = [
     { type: "json_schema", json_schema: { name: "kpi_list", schema: responseSchema, strict: false } },
     { type: "json_object" },
@@ -148,8 +158,11 @@ export async function callRouter(apiKey: string, model: string, prompt: string, 
   ];
   const signal = AbortSignal.timeout(timeoutMs);
   let lastError = "";
+  let formatIndex = 0;
+  let sendMaxTokens = true;
 
-  for (const response_format of formats) {
+  while (formatIndex < formats.length) {
+    const response_format = formats[formatIndex];
     const payload: Record<string, unknown> = {
       model,
       messages: [
@@ -158,6 +171,7 @@ export async function callRouter(apiKey: string, model: string, prompt: string, 
       ],
     };
     if (response_format) payload.response_format = response_format;
+    if (sendMaxTokens) payload.max_tokens = MAX_OUTPUT_TOKENS;
 
     let res: Response;
     try {
@@ -177,12 +191,22 @@ export async function callRouter(apiKey: string, model: string, prompt: string, 
     const text = await res.text();
     if (!res.ok) {
       lastError = `HTTP ${res.status}: ${text.slice(0, 500)}`;
-      // A model/provider that rejects structured output -> try the next, looser format.
-      if (response_format && (res.status === 400 || res.status === 422) && /response_format|json_schema|json_object|schema|structured/i.test(text)) {
-        console.warn(`generate-kpis: ${model} rejected ${(response_format as any).type}, falling back`);
+      const badRequest = res.status === 400 || res.status === 422;
+      // Model caps output lower than we asked -> retry with its own default.
+      if (sendMaxTokens && badRequest && /max_tokens|max_completion_tokens|max_output_tokens|maximum.{0,40}tokens/i.test(text)) {
+        console.warn(`kpi: ${model} rejected max_tokens=${MAX_OUTPUT_TOKENS}, retrying without it`);
+        sendMaxTokens = false;
         continue;
       }
-      throw new ModelError(`Layanan AI menolak permintaan (${lastError})`, 502, res.status === 401 || res.status === 403);
+      // Model rejects this structured-output mode -> try the next, looser one.
+      if (response_format && badRequest && /response_format|json_schema|json_object|schema|structured/i.test(text)) {
+        console.warn(`kpi: ${model} rejected ${(response_format as any).type}, falling back`);
+        formatIndex++;
+        continue;
+      }
+      // Only a bad/missing router key (401) makes every other model fail too.
+      // 403 "this API key is not allowed to use model X" is per model.
+      throw new ModelError(`Layanan AI menolak permintaan (${lastError})`, 502, res.status === 401);
     }
 
     let data: any;
@@ -193,15 +217,58 @@ export async function callRouter(apiKey: string, model: string, prompt: string, 
     }
     const choice = data?.choices?.[0];
     const content: string = typeof choice?.message?.content === "string" ? choice.message.content : "";
+    const truncated = choice?.finish_reason === "length";
     const items = parseItems(content);
-    if (items) return items;
-    if (choice?.finish_reason === "length") {
-      throw new ModelError("Jawaban model terpotong (batas token). Coba model lain atau kurangi input.");
+    if (items) return { items, truncated };
+    if (truncated) {
+      const salvaged = salvageItems(content);
+      if (salvaged.length) return { items: salvaged, truncated: true };
+      throw new ModelError("Jawaban model terpotong (batas token) sebelum ada KPI yang lengkap.");
     }
     lastError = `unparseable content: ${content.slice(0, 200)}`;
-    console.warn("generate-kpis: could not parse model output", lastError);
+    console.warn("kpi: could not parse model output", lastError);
+    formatIndex++;
   }
   throw new ModelError(`Model tidak mengembalikan JSON yang valid. ${lastError}`.trim());
+}
+
+/**
+ * Pulls every complete {...} object out of the KPI array of a JSON answer that
+ * was cut off mid-way, e.g. '{"items":[{...},{...},{"kpiName":"Tur' -> 2 items.
+ */
+export function salvageItems(content: string): any[] {
+  const text = content.replace(/```(?:json)?/gi, "");
+  const key = text.search(/"(items|kpis|KPIs|data|results)"\s*:\s*\[/);
+  const start = key !== -1 ? text.indexOf("[", key) : text.indexOf("[");
+  if (start === -1) return [];
+
+  const out: any[] = [];
+  let depth = 0, inString = false, escaped = false, objStart = -1;
+  for (let i = start + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") {
+      if (depth === 0) objStart = i;
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0 && objStart !== -1) {
+        try {
+          out.push(JSON.parse(text.slice(objStart, i + 1)));
+        } catch {
+          /* skip malformed object */
+        }
+        objStart = -1;
+      }
+    } else if (ch === "]" && depth === 0) break;
+  }
+  return out;
 }
 
 function parseItems(content: string): any[] | null {
@@ -245,18 +312,48 @@ export function minItemsFor(limit?: number): number {
   return Math.max(1, Math.min(5, limit ?? 5));
 }
 
-export type Attempt = { model: string; ok: boolean; ms: number; items?: number; error?: string };
+/** Count we try to reach (with continuation calls) when an answer gets cut off. */
+export function targetItemsFor(limit?: number): number {
+  return Math.max(1, Math.min(10, limit ?? 10));
+}
+
+const MAX_CONTINUATIONS = 2;
+
+const kpiKey = (it: any) => String(it?.kpiName || "").trim().toLowerCase();
+
+function mergeItems(a: any[], b: any[]): any[] {
+  const seen = new Set(a.map(kpiKey));
+  return [...a, ...b.filter(it => !seen.has(kpiKey(it)) && seen.add(kpiKey(it)))];
+}
+
+function continuationPrompt(prompt: string, have: any[], missing: number): string {
+  const names = have.map(it => `- ${it.kpiName}`).join("\n");
+  return `${prompt}
+
+LANJUTAN: Jawaban sebelumnya terpotong karena terlalu panjang. KPI berikut SUDAH dibuat, JANGAN diulang:
+${names}
+
+Buat HANYA ${missing} KPI tambahan yang berbeda dari daftar di atas, dengan format JSON {"items": [...]} yang sama.
+Tulis setiap field secara ringkas agar jawaban tidak terpotong lagi.`;
+}
+
+export type Attempt = {
+  model: string; ok: boolean; ms: number; items?: number; error?: string;
+  truncated?: boolean; continuations?: number;
+};
 
 /**
  * Tries each model in order until one returns enough valid KPIs.
  * The time budget is shared: the first model gets up to `firstShareMs`,
- * later ones split what is left. A bad router key (401/403) stops at once.
+ * later ones split what is left. If a model's answer is cut off at its token
+ * limit, the complete KPIs are kept and up to MAX_CONTINUATIONS follow-up calls
+ * ask the same model for the rest. A bad router key (401) stops at once.
  */
 export async function generateWithFallback(
   apiKey: string,
   models: string[],
   prompt: string,
-  opts: { totalMs: number; firstShareMs: number; minItems: number },
+  opts: { totalMs: number; firstShareMs: number; minItems: number; targetItems: number },
 ): Promise<{ items: any[]; model: string; attempts: Attempt[] }> {
   const attempts: Attempt[] = [];
   const deadline = Date.now() + opts.totalMs;
@@ -267,18 +364,40 @@ export async function generateWithFallback(
     if (remaining < 15_000) break;
     const left = models.length - i;
     const budget = i === 0 && left > 1 ? Math.min(opts.firstShareMs, remaining) : Math.floor(remaining / left);
-
     const started = Date.now();
+    const modelDeadline = started + budget;
+
     try {
-      const raw = await callRouter(apiKey, model, prompt, budget);
-      const items = cleanItems(raw);
+      const first = await callRouter(apiKey, model, prompt, budget);
+      let items = mergeItems([], cleanItems(first.items));
+      let truncated = first.truncated;
+      const wasTruncated = truncated;
+      let continuations = 0;
+
+      while (truncated && items.length < opts.targetItems && continuations < MAX_CONTINUATIONS) {
+        const timeLeft = modelDeadline - Date.now();
+        if (timeLeft < 15_000) break;
+        continuations++;
+        try {
+          const more = await callRouter(apiKey, model, continuationPrompt(prompt, items, opts.targetItems - items.length), timeLeft);
+          items = mergeItems(items, cleanItems(more.items));
+          truncated = more.truncated;
+        } catch (err) {
+          console.warn(`kpi: continuation ${continuations} for ${model} failed`, err);
+          break; // keep what we already have
+        }
+      }
+
+      const meta = { truncated: wasTruncated || undefined, continuations: continuations || undefined };
       if (items.length >= opts.minItems) {
-        attempts.push({ model, ok: true, ms: Date.now() - started, items: items.length });
+        attempts.push({ model, ok: true, ms: Date.now() - started, items: items.length, ...meta });
         return { items, model, attempts };
       }
       attempts.push({
-        model, ok: false, ms: Date.now() - started, items: items.length,
-        error: `Hasil tidak lengkap: ${items.length} KPI valid dari ${raw.length} (minimal ${opts.minItems}).`,
+        model, ok: false, ms: Date.now() - started, items: items.length, ...meta,
+        error: wasTruncated
+          ? `Jawaban terpotong (batas token): hanya ${items.length} KPI lengkap (minimal ${opts.minItems}).`
+          : `Hasil tidak lengkap: ${items.length} KPI valid (minimal ${opts.minItems}).`,
       });
     } catch (err: any) {
       attempts.push({ model, ok: false, ms: Date.now() - started, error: String(err?.message || err).slice(0, 400) });
@@ -293,4 +412,3 @@ export async function generateWithFallback(
   (err as any).attempts = attempts;
   throw err;
 }
-

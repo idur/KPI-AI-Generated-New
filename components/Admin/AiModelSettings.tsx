@@ -16,7 +16,7 @@ type RouterModel = {
 
 type TestResult =
     | { state: 'running'; startedAt: number }
-    | { state: 'ok'; items: number; ms: number }
+    | { state: 'ok'; items: number; ms: number; continuations?: number }
     | { state: 'failed'; error: string; ms?: number };
 
 const SLOT_LABELS = ['Utama', 'Cadangan 1', 'Cadangan 2'];
@@ -124,7 +124,7 @@ export const AiModelSettings: React.FC = () => {
                 if (data?.status === 'done') {
                     setTests(prev => ({
                         ...prev,
-                        [model]: { state: 'ok', items: data.result?.items?.length ?? 0, ms: attempt?.ms ?? Date.now() - started },
+                        [model]: { state: 'ok', items: data.result?.items?.length ?? 0, ms: attempt?.ms ?? Date.now() - started, continuations: attempt?.continuations },
                     }));
                     return;
                 }
@@ -174,6 +174,7 @@ export const AiModelSettings: React.FC = () => {
             return (
                 <span className="inline-flex items-center gap-1 text-xs text-green-700">
                     <CheckCircle2 className="w-3.5 h-3.5" /> Lolos: {t.items} KPI, {formatSecs(t.ms)}
+                    {t.continuations ? <span className="text-amber-700">(jawaban terpotong, dilanjutkan {t.continuations}×)</span> : null}
                 </span>
             );
         }
@@ -272,8 +273,9 @@ export const AiModelSettings: React.FC = () => {
                         </div>
                     )}
                     <div className="text-slate-500">
-                        Tes menjalankan prompt KPI sungguhan (contoh job description) dan memeriksa hasilnya valid. Gagal karena API key
-                        router (401) tidak dicoba ke model cadangan, karena semua model akan gagal sama.
+                        Tes menjalankan prompt KPI sungguhan (contoh job description) dan memeriksa hasilnya valid. Jawaban yang terpotong karena batas
+                        token dilanjutkan otomatis. Gagal karena API key router (401) tidak dicoba ke model cadangan, karena semua
+                        model akan gagal sama; model yang tidak diizinkan key (403) dilewati ke cadangan.
                     </div>
                 </div>
             </div>

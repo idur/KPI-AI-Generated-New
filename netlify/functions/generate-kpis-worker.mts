@@ -1,6 +1,6 @@
 import type { Config } from "@netlify/functions";
 import { getRouterKey, getServiceClient } from "../lib/server.ts";
-import { buildPrompt, generateWithFallback, minItemsFor, type Attempt, type Body } from "../lib/kpi.ts";
+import { buildPrompt, generateWithFallback, minItemsFor, targetItemsFor, type Attempt, type Body } from "../lib/kpi.ts";
 
 // Background function (Netlify runs it for up to 15 minutes and answers the
 // caller with 202 immediately). Picks up one kpi_jobs row created by
@@ -62,6 +62,7 @@ export default async (req: Request) => {
       totalMs: TOTAL_BUDGET_MS,
       firstShareMs: FIRST_MODEL_SHARE_MS,
       minItems: minItemsFor(request.limit),
+      targetItems: targetItemsFor(request.limit),
     });
     await admin
       .from("kpi_jobs")
