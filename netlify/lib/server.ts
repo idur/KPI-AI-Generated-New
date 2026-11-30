@@ -15,6 +15,10 @@ export const json = (status: number, data: unknown) =>
 // Trim whitespace and stray quotes that often sneak in when pasting into the Netlify UI.
 const clean = (v: string | undefined) => v?.trim().replace(/^["']|["']$/g, "").trim() || undefined;
 
+/** ROUTER_API_KEY without stray quotes, whitespace/newlines or a pasted "Bearer " prefix. */
+export const getRouterKey = (): string | undefined =>
+  clean(process.env.ROUTER_API_KEY)?.replace(/^bearer\s+/i, "").replace(/\s+/g, "") || undefined;
+
 const env = () => {
   const url = clean(process.env.SUPABASE_URL) || clean(process.env.VITE_SUPABASE_URL);
   if (url && !/^https?:\/\/[^\s]+$/i.test(url)) {

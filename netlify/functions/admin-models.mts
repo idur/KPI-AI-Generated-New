@@ -1,5 +1,5 @@
 import type { Config } from "@netlify/functions";
-import { DEFAULT_MODEL, getCaller, json, readModelSetting, ROUTER_BASE_URL } from "../lib/server.ts";
+import { DEFAULT_MODEL, getCaller, getRouterKey, json, readModelSetting, ROUTER_BASE_URL } from "../lib/server.ts";
 
 // Admin-only: lists the chat models the router exposes FOR ROUTER_API_KEY
 // (so the key's own model filter in the router decides what appears here),
@@ -8,7 +8,7 @@ import { DEFAULT_MODEL, getCaller, json, readModelSetting, ROUTER_BASE_URL } fro
 export default async (req: Request) => {
   if (req.method !== "GET") return json(405, { error: "Method not allowed" });
 
-  const routerKey = process.env.ROUTER_API_KEY?.trim();
+  const routerKey = getRouterKey();
   if (!routerKey) return json(500, { error: "ROUTER_API_KEY belum di-set di server." });
 
   const caller = await getCaller(req);

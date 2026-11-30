@@ -1,5 +1,5 @@
 import type { Config } from "@netlify/functions";
-import { getCaller, getServiceClient, json, readModelSetting, ROUTER_BASE_URL } from "../lib/server.ts";
+import { getCaller, getRouterKey, getServiceClient, json, readModelSetting, ROUTER_BASE_URL } from "../lib/server.ts";
 
 // KPI generation via the LLM router (OpenAI-compatible). Flow:
 //   1. verify the caller's Supabase session
@@ -232,7 +232,7 @@ function parseItems(content: string): any[] | null {
 export default async (req: Request) => {
   if (req.method !== "POST") return json(405, { error: "Method not allowed" });
 
-  const routerKey = process.env.ROUTER_API_KEY?.trim();
+  const routerKey = getRouterKey();
   const admin = getServiceClient();
   if (!routerKey || !admin) {
     console.error("generate-kpis: missing ROUTER_API_KEY or SUPABASE_SERVICE_ROLE_KEY");
