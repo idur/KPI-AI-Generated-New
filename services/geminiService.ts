@@ -1,5 +1,5 @@
 
-import { GoogleGenAI, Type } from "@google/genai";
+import { supabase } from "./supabaseClient";
 import { KPI } from "../types";
 
 // Helper to create a unique ID
@@ -15,143 +15,30 @@ export const generateKPIsFromJobDescription = async (
   forcedJobLabel?: string // New optional parameter
 ): Promise<KPI[]> => {
 
-  // --- API KEY RETRIEVAL ---
-  // Access each variable by its full name only. Referencing `import.meta.env`
-  // as a whole object makes Vite inline EVERY VITE_* variable into the bundle.
-  const apiKey: string | undefined =
-    import.meta.env.VITE_GEMINI_API_KEY || import.meta.env.VITE_API_KEY;
-
-  if (!apiKey) {
-    throw new Error("API Key is missing. Please check your App Settings or Environment Variables.");
+  // Gemini is called server-side by the Netlify Function at /api/generate-kpis,
+  // so the API key never ships to the browser. The user's Supabase session
+  // token authorizes the call.
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.access_token) {
+    throw new Error("Silakan login terlebih dahulu untuk menghasilkan KPI.");
   }
-
-  const ai = new GoogleGenAI({ apiKey: apiKey });
-
-  const langInstruction = language === 'en'
-    ? "IMPORTANT: Output ALL content strictly in ENGLISH. Do not mix with Indonesian. Use professional business English."
-    : "Gunakan Bahasa Indonesia yang profesional.";
-
-  // Default Prompt
-  let promptText = `
-    Bertindaklah sebagai konsultan HR expert. Buatlah daftar Key Performance Indicators (KPI) yang komprehensif untuk Job Description / Role berikut: "${jobDescription}".
-    ${limit ? `BATASAN PENTING: Buatlah MINIMAL 10 KPI dan MAKSIMAL ${limit} KPI. Jangan kurang dari 10.` : 'Buatlah minimal 10 KPI.'}
-    
-    Pastikan KPI mencakup 4 perspektif Balanced Scorecard (Financial, Customer, Internal Process, Learning & Growth).
-    
-    Untuk setiap KPI, berikan analisis mendalam mencakup:
-    1. Detail KPI standar (definisi, rumus, sumber data).
-    2. Target Audiens: Siapa stakeholder utama yang berkepentingan dengan metrik ini?
-    3. Tantangan Pengukuran: Apa kesulitan potensial, bias, atau hambatan teknis dalam mengukur KPI ini secara akurat?
-    4. Rekomendasi Skema Skoring: Berikan panduan lengkap cara memberikan nilai/skor untuk KPI ini. 
-       FORMAT KELUARAN YANG WAJIB DIGUNAKAN (Rich Text / HTML-like):
-       Gunakan <ul> dan <li> untuk membuat bullet points.
-       Gunakan <b> atau <strong> untuk menebalkan kata "Score".
-       Contoh Format:
-       <ul>
-         <li><b>Score 5</b>: >= 110% dari target.</li>
-         <li><b>Score 4</b>: 100% - 109% dari target.</li>
-         <li><b>Score 3</b>: 90% - 99% dari target.</li>
-         <li><b>Score 2</b>: 80% - 89% dari target.</li>
-         <li><b>Score 1</b>: < 80% dari target.</li>
-       </ul>
-       Jangan gunakan markdown (**) di dalam string ini, gunakan tag HTML standar agar mudah dirender di frontend.
-    
-    ${langInstruction}
-  `;
-
-  // Specialized Prompt for CSV Task List
-  if (isTaskBasedMode) {
-    promptText = `
-      Bertindaklah sebagai konsultan HR expert.
-      Saya akan memberikan daftar "Tugas dan Tanggung Jawab" untuk Role/Jabatan berikut:
-      
-      ${jobDescription}
-      
-      INSTRUKSI KHUSUS (WAJIB DIKUTI):
-      1. Untuk SETIAP item "Tugas" yang tercantum dalam data di atas, Anda WAJIB merumuskan TEPAT 2 (DUA) KPI yang berbeda.
-      ${limit ? `2. PENTING: Total KPI yang dihasilkan HARUS ANTARA 10 sampai ${limit} item secara keseluruhan. Jika tugas sedikit, satu tugas bisa memiliki lebih dari 2 KPI untuk mencapai minimal 10.` : '2. Jangan meringkas tugas. Minimal 10 KPI.'}
-      3. Petakan setiap KPI ke dalam perspektif Balanced Scorecard yang paling relevan.
-      4. PENTING: Sertakan teks asli "Tugas" yang menjadi dasar KPI tersebut di field 'task' pada output JSON.
-      5. Identifikasi nama Role/Jabatan yang spesifik dari input dan masukkan ke field 'roleName'.
-      6. Sertakan Rekomendasi Skema Skoring yang detail dan aplikatif.
-      
-      Untuk setiap KPI, berikan analisis lengkap (Definisi, Rumus, Target Audiens, Scoring System, dll).
-      Buat deskripsi yang PADAT dan RINGKAS (Concise) untuk menghemat token output.
-      
-      ${langInstruction}
-    `;
-  }
-
-  const parts: any[] = [];
-
-  if (fileData) {
-    parts.push({
-      inlineData: {
-        data: fileData.base64,
-        mimeType: fileData.mimeType
-      }
-    });
-
-    if (!isTaskBasedMode) {
-      promptText = `
-        Bertindaklah sebagai konsultan HR expert. 
-        Analisis dokumen Job Description yang dilampirkan ini.
-        ${jobDescription ? `Konteks tambahan atau Judul Posisi: "${jobDescription}".` : ''}
-        
-        TUGAS UTAMA:
-        1. Identifikasi secara spesifik Nama Role / Jabatan yang paling sesuai dengan konten dokumen. Jika tidak tertulis eksplisit, LAKUKAN ANALISIS dan PREDIKSI nama role yang paling akurat berdasarkan tugas-tugas yang disebutkan. Masukkan ini ke field 'roleName'.
-        2. Berdasarkan role tersebut, buatlah daftar Key Performance Indicators (KPI) yang komprehensif dan relevan.
-        ${limit ? `BATASAN PENTING: Buatlah MINIMAL 10 KPI dan MAKSIMAL ${limit} KPI.` : 'Buatlah minimal 10 KPI.'}
-        
-        Pastikan KPI mencakup 4 perspektif Balanced Scorecard.
-        Sertakan analisis mengenai Target Audiens, Tantangan Pengukuran, dan Rekomendasi Skema Skoring.
-        ${langInstruction}
-      `;
-    }
-  }
-
-  parts.push({ text: promptText });
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: { parts: parts },
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              roleName: { type: Type.STRING, description: "Nama Role/Jabatan spesifik pemilik KPI ini" },
-              perspective: { type: Type.STRING, description: "Perspektif BSC (Financial, Customer, Internal Process, Learning & Growth)" },
-              kpiName: { type: Type.STRING, description: "Nama Indikator Kinerja Utama" },
-              type: { type: Type.STRING, description: "Jenis KPI (Outcome, Output, atau Activity)" },
-              detail: { type: Type.STRING, description: "Penjelasan detail singkat tentang KPI ini" },
-              task: { type: Type.STRING, description: "Teks asli tugas dan tanggung jawab yang mendasari KPI ini (Copy dari input)" },
-              polarity: { type: Type.STRING, description: "Polaritas (Maximize/Minimize)" },
-              unit: { type: Type.STRING, description: "Satuan pengukuran" },
-              definition: { type: Type.STRING, description: "Definisi operasional KPI" },
-              dataSource: { type: Type.STRING, description: "Sumber data" },
-              formula: { type: Type.STRING, description: "Rumus perhitungan" },
-              measurement: { type: Type.STRING, description: "Frekuensi pengukuran" },
-              targetAudience: { type: Type.STRING, description: "Stakeholder utama" },
-              measurementChallenges: { type: Type.STRING, description: "Potensi hambatan pengukuran" },
-              scoringSystem: { type: Type.STRING, description: "Rekomendasi skema skoring lengkap dengan tabel/kriteria" }
-            },
-            required: ["perspective", "kpiName", "type", "detail", "polarity", "unit", "definition", "dataSource", "formula", "measurement"]
-          }
-        }
-      }
+    const res = await fetch('/api/generate-kpis', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ jobDescription, fileData: fileData || null, isTaskBasedMode, limit, language }),
     });
 
-    const text = response.text;
-    if (!text) return [];
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(payload?.error || `Gagal menghasilkan KPI (HTTP ${res.status}).`);
+    }
 
-    // Sanitize output in case of markdown block
-    const cleanText = text.replace(/```json/g, '').replace(/```/g, '').trim();
-
-    const rawData = JSON.parse(cleanText);
+    const rawData: any[] = Array.isArray(payload?.items) ? payload.items : [];
 
     // Transform into internal KPI interface
     const finalKPIs = rawData.map((item: any) => {

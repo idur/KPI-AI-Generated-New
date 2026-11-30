@@ -29,3 +29,6 @@ supabase/.temp/
 
 # Trae docs and local IDE artifacts
 .trae/
+
+# Local Netlify folder
+.netlify
