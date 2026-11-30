@@ -16,10 +16,15 @@ interface Props {
     onChange: (v: OrgSelection) => void;
     onManage?: () => void;
     disabled?: boolean;
+    /** Section label; defaults to the generator wording. */
+    label?: string;
+    /** Show the "AI will read ..." explanation (generator only). */
+    showHint?: boolean;
+    className?: string;
 }
 
 /** Company + unit selector for the generator. The server reads that company's context. */
-export const OrgContextPicker: React.FC<Props> = ({ value, onChange, onManage, disabled }) => {
+export const OrgContextPicker: React.FC<Props> = ({ value, onChange, onManage, disabled, label = 'Konteks organisasi (opsional)', showHint = true, className = 'p-4 bg-white' }) => {
     const [companies, setCompanies] = useState<Company[]>([]);
     const [units, setUnits] = useState<FlatUnit[]>([]);
 
@@ -47,10 +52,10 @@ export const OrgContextPicker: React.FC<Props> = ({ value, onChange, onManage, d
     }, [companies, value.companyId]);
 
     return (
-        <div className="p-4 bg-white">
+        <div className={className}>
             <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-semibold uppercase text-slate-500 flex items-center gap-1.5">
-                    <Building2 className="w-3.5 h-3.5" /> Konteks organisasi (opsional)
+                    <Building2 className="w-3.5 h-3.5" /> {label}
                 </span>
                 {onManage && (
                     <button type="button" onClick={onManage} className="text-xs text-brand-600 hover:underline">
@@ -88,7 +93,7 @@ export const OrgContextPicker: React.FC<Props> = ({ value, onChange, onManage, d
                     ))}
                 </select>
             </div>
-            {value.companyId && (
+            {showHint && value.companyId && (
                 <p className="text-xs text-slate-500 mt-2">
                     AI akan membaca {companyHasContext ? 'visi, misi, ' : ''}dokumen strategi{value.unitId ? ' dan fungsi unit' : ''} perusahaan ini,
                     lalu KPI di-tag ke <span className="font-medium text-slate-700">{value.unitPath || value.companyName}</span>.

@@ -215,3 +215,33 @@ export const updateLibraryItem = async (id: string, kpis: any[]): Promise<void> 
         throw new Error('Failed to update library item');
     }
 };
+
+/**
+ * Tags existing library entries with a company and (optionally) a unit.
+ * The ids are the source of truth; the names are also written onto the KPIs
+ * so exports and older views keep showing them.
+ */
+export const updateLibraryOrg = async (
+    entries: LibraryEntry[],
+    tag: { companyId: string | null; companyName: string | null; unitId: string | null; unitPath: string | null },
+): Promise<void> => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error('Silakan login terlebih dahulu.');
+
+    for (const entry of entries) {
+        const kpis = entry.kpis.map(k => ({
+            ...k,
+            companyId: tag.companyId,
+            companyName: tag.companyName,
+            orgUnitId: tag.unitId,
+            orgUnit: tag.unitPath,
+        }));
+        const { error } = await supabase
+            .from('user_library')
+            .update({ company_id: tag.companyId, org_unit_id: tag.unitId, kpi_data: kpis })
+            .eq('id', entry.id)
+            .eq('user_id', user.id);
+        if (error) throw new Error(error.message);
+        await logLibraryChange(entry.id, 'update_org', { company_id: entry.companyId ?? null, org_unit_id: entry.orgUnitId ?? null }, { company_id: tag.companyId, org_unit_id: tag.unitId });
+    }
+};

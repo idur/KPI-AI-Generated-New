@@ -22,6 +22,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ kpis, jobTitle, onSaveToLi
   const [selectedDirektorat, setSelectedDirektorat] = useState<string>('All');
   const [selectedDivisi, setSelectedDivisi] = useState<string>('All');
   const [selectedType, setSelectedType] = useState<string>('All');
+  const [selectedCompany, setSelectedCompany] = useState<string>('All');
+  const [selectedUnit, setSelectedUnit] = useState<string>('All');
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [showExportMenu, setShowExportMenu] = useState(false);
@@ -73,6 +75,30 @@ export const Dashboard: React.FC<DashboardProps> = ({ kpis, jobTitle, onSaveToLi
     return ['All', ...all];
   }, [kpis, selectedDirektorat]);
 
+  // Organisation tag (company + unit path). Picking a unit also matches its sub-units.
+  const companiesInKpis = useMemo(() => {
+    const all = Array.from(new Set(kpis.map(k => k.companyName || '').filter(Boolean))).sort();
+    return ['All', ...all];
+  }, [kpis]);
+
+  const unitPaths = useMemo(() => {
+    const paths = new Set<string>();
+    for (const k of kpis) {
+      if (selectedCompany !== 'All' && (k.companyName || '') !== selectedCompany) continue;
+      const parts = (k.orgUnit || '').split(' › ').filter(Boolean);
+      for (let i = 1; i <= parts.length; i++) paths.add(parts.slice(0, i).join(' › '));
+    }
+    return ['All', ...Array.from(paths).sort()];
+  }, [kpis, selectedCompany]);
+
+  // Reset org filters when they no longer apply to the shown KPIs
+  React.useEffect(() => {
+    if (!companiesInKpis.includes(selectedCompany)) setSelectedCompany('All');
+  }, [companiesInKpis]);
+  React.useEffect(() => {
+    if (!unitPaths.includes(selectedUnit)) setSelectedUnit('All');
+  }, [unitPaths]);
+
   const types = useMemo(() => {
     const all = Array.from(new Set(kpis.map(k => k.type))).sort();
     return ['All', ...all];
@@ -86,10 +112,13 @@ export const Dashboard: React.FC<DashboardProps> = ({ kpis, jobTitle, onSaveToLi
       const matchDirektorat = selectedDirektorat === 'All' || k.direktorat === selectedDirektorat;
       const matchDivisi = selectedDivisi === 'All' || k.divisi === selectedDivisi;
       const matchType = selectedType === 'All' || k.type === selectedType;
+      const matchCompany = selectedCompany === 'All' || (k.companyName || '') === selectedCompany;
+      const unit = k.orgUnit || '';
+      const matchUnit = selectedUnit === 'All' || unit === selectedUnit || unit.startsWith(`${selectedUnit} › `);
 
-      return matchPerspective && matchRole && matchDirektorat && matchDivisi && matchType;
+      return matchPerspective && matchRole && matchDirektorat && matchDivisi && matchType && matchCompany && matchUnit;
     });
-  }, [kpis, selectedPerspective, selectedRole, selectedDirektorat, selectedDivisi, selectedType]);
+  }, [kpis, selectedPerspective, selectedRole, selectedDirektorat, selectedDivisi, selectedType, selectedCompany, selectedUnit]);
 
   // Selection Logic
   const toggleSelection = (id: string) => {
@@ -260,6 +289,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ kpis, jobTitle, onSaveToLi
   const showRoleFilter = roles.length > 2;
   const showDirektoratFilter = direktorats.length > 2;
   const showDivisiFilter = divisis.length > 2;
+  // Org filters only when they can actually narrow the list
+  const showCompanyFilter = companiesInKpis.length > 2;
+  const showUnitFilter = new Set(kpis.map(k => k.orgUnit || '')).size > 1 && unitPaths.length > 1;
 
   return (
     <div className="space-y-6">
@@ -431,6 +463,40 @@ export const Dashboard: React.FC<DashboardProps> = ({ kpis, jobTitle, onSaveToLi
                 <option value="All">Semua Jabatan (Role)</option>
                 {roles.filter(r => r !== 'All').map(r => (
                   <option key={r} value={r}>{r}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Company Filter (organisation tag) */}
+          {showCompanyFilter && (
+            <div className="relative">
+              <Building2 className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <select
+                value={selectedCompany}
+                onChange={(e) => { setSelectedCompany(e.target.value); setSelectedUnit('All'); }}
+                className={`pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 w-full appearance-none cursor-pointer ${selectedCompany !== 'All' ? 'border-brand-500 ring-1 ring-brand-500 bg-brand-50/20' : ''}`}
+              >
+                <option value="All">Semua Perusahaan</option>
+                {companiesInKpis.filter(c => c !== 'All').map(c => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Unit Filter (Direktorat / Divisi / Bagian from the org tag) */}
+          {showUnitFilter && (
+            <div className="relative">
+              <Users className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <select
+                value={selectedUnit}
+                onChange={(e) => setSelectedUnit(e.target.value)}
+                className={`pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 w-full appearance-none cursor-pointer ${selectedUnit !== 'All' ? 'border-brand-500 ring-1 ring-brand-500 bg-brand-50/20' : ''}`}
+              >
+                <option value="All">Semua Divisi / Bagian</option>
+                {unitPaths.filter(u => u !== 'All').map(u => (
+                  <option key={u} value={u}>{'\u00A0\u00A0'.repeat(u.split(' › ').length - 1)}{u.split(' › ').pop()}</option>
                 ))}
               </select>
             </div>

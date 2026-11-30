@@ -96,6 +96,17 @@ export const listUnits = async (companyId: string): Promise<OrgUnit[]> => {
     return (data || []).map(toUnit);
 };
 
+/** All units of all the user's companies (RLS limits it to their own). */
+export const listAllUnits = async (): Promise<OrgUnit[]> => {
+    const { data, error } = await supabase
+        .from('org_units')
+        .select('id, company_id, parent_id, name, level, description, sort_order')
+        .order('sort_order')
+        .order('name');
+    fail(error);
+    return (data || []).map(toUnit);
+};
+
 export const createUnit = async (u: { companyId: string; parentId: string | null; name: string; level: string; description?: string | null }): Promise<OrgUnit> => {
     const { data, error } = await supabase
         .from('org_units')

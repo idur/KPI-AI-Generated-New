@@ -1,21 +1,76 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { LibraryEntry, KPI } from '../types';
 import { Search, Grid, List, Filter, Trash2, ArrowRight, BookOpen, Calendar, Table as TableIcon, LayoutGrid, Download, Edit2, Check, X, RotateCcw, Loader2, Building2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { updateLibraryTitle, revertLibraryTitle } from '../services/libraryServiceCloud';
+import { updateLibraryTitle, revertLibraryTitle, updateLibraryOrg } from '../services/libraryServiceCloud';
 import { useToast } from '../contexts/ToastContext';
+import { Company, OrgUnit, flattenUnits, listAllUnits, listCompanies } from '../services/orgService';
+import { OrgTagDialog } from './Organization/OrgTagDialog';
+import { EMPTY_ORG, OrgSelection } from './Organization/OrgContextPicker';
 
 interface LibraryViewProps {
     items: LibraryEntry[];
     onLoad: (item: LibraryEntry) => void;
     onDelete: (e: React.MouseEvent, id: string) => void;
     onRefresh: () => void;
+    onManageOrg?: () => void;
 }
+
+const NO_COMPANY = '__none__';
 
 type ViewMode = 'roles' | 'kpis';
 
-export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelete, onRefresh }) => {
+export const LibraryView: React.FC<LibraryViewProps> = ({ items: rawItems, onLoad, onDelete, onRefresh, onManageOrg }) => {
     const { success, error: toastError } = useToast();
+
+    // Organisation data, so tags always show the CURRENT company / unit names.
+    const [companies, setCompanies] = useState<Company[]>([]);
+    const [allUnits, setAllUnits] = useState<OrgUnit[]>([]);
+    const loadOrg = () => {
+        listCompanies().then(setCompanies).catch(() => setCompanies([]));
+        listAllUnits().then(setAllUnits).catch(() => setAllUnits([]));
+    };
+    useEffect(loadOrg, []);
+
+    const companyById = useMemo(() => new Map(companies.map(c => [c.id, c])), [companies]);
+    const unitPathById = useMemo(() => {
+        const map = new Map<string, string>();
+        const byCompany = new Map<string, OrgUnit[]>();
+        for (const u of allUnits) byCompany.set(u.companyId, [...(byCompany.get(u.companyId) || []), u]);
+        for (const list of byCompany.values()) for (const u of flattenUnits(list)) map.set(u.id, u.path);
+        return map;
+    }, [allUnits]);
+
+    // Entries with their tag resolved: ids -> current names, else names stored on the KPIs.
+    const items = useMemo(() => rawItems.map(item => {
+        const company = item.companyId ? companyById.get(item.companyId) : undefined;
+        const unitPath = item.orgUnitId ? unitPathById.get(item.orgUnitId) : undefined;
+        const companyName = company?.name || item.kpis.find(k => k.companyName)?.companyName || null;
+        const orgUnit = unitPath || item.kpis.find(k => k.orgUnit)?.orgUnit || null;
+        if (!companyName && !orgUnit) return item;
+        return {
+            ...item,
+            kpis: item.kpis.map(k => ({
+                ...k,
+                companyId: item.companyId ?? k.companyId ?? null,
+                companyName,
+                orgUnitId: item.orgUnitId ?? k.orgUnitId ?? null,
+                orgUnit,
+            })),
+        };
+    }), [rawItems, companyById, unitPathById]);
+
+    // Selection for bulk tagging + the tag dialog
+    const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+    const [tagTarget, setTagTarget] = useState<LibraryEntry[] | null>(null);
+    useEffect(() => {
+        setSelectedIds(prev => new Set([...prev].filter(id => rawItems.some(i => i.id === id))));
+    }, [rawItems]);
+    const toggleSelected = (id: string) => setSelectedIds(prev => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id); else next.add(id);
+        return next;
+    });
     const [viewMode, setViewMode] = useState<ViewMode>('roles');
     const [searchQuery, setSearchQuery] = useState('');
     const [filterRole, setFilterRole] = useState('');
@@ -29,28 +84,65 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
     const [editTitle, setEditTitle] = useState('');
     const [isSaving, setIsSaving] = useState(false);
 
-    // Organisation tag of an entry (names are stored on its KPIs when generated)
-    const entryCompany = (item: LibraryEntry) => item.kpis.find(k => k.companyName)?.companyName || '';
-    const entryUnit = (item: LibraryEntry) => item.kpis.find(k => k.orgUnit)?.orgUnit || '';
+    // Organisation tag of an entry (resolved above)
+    const entryCompany = (item: LibraryEntry) => item.kpis[0]?.companyName || '';
+    const entryUnit = (item: LibraryEntry) => item.kpis[0]?.orgUnit || '';
     // Picking a unit also matches everything below it ("Direktorat X" matches "Direktorat X › Divisi Y").
     const unitMatches = (unit: string) => !filterUnit || unit === filterUnit || unit.startsWith(`${filterUnit} › `);
-    const orgMatches = (item: LibraryEntry) =>
-        (!filterCompany || entryCompany(item) === filterCompany) && unitMatches(entryUnit(item));
+    const orgMatches = (item: LibraryEntry) => {
+        const company = entryCompany(item);
+        const companyOk = !filterCompany || (filterCompany === NO_COMPANY ? !company : company === filterCompany);
+        return companyOk && unitMatches(entryUnit(item));
+    };
 
     const uniqueCompanies = useMemo(() => {
-        return Array.from(new Set(items.map(entryCompany).filter(Boolean))).sort();
-    }, [items]);
+        return Array.from(new Set([...companies.map(c => c.name), ...items.map(entryCompany).filter(Boolean)])).sort();
+    }, [items, companies]);
+    const hasUntagged = items.some(i => !entryCompany(i));
 
-    // All unit paths (and their parents) of the chosen company
+    // Unit paths (and their parents) for the unit filter: the chosen company's whole
+    // tree plus any path used by an entry.
     const uniqueUnits = useMemo(() => {
         const paths = new Set<string>();
-        for (const item of items) {
-            if (filterCompany && entryCompany(item) !== filterCompany) continue;
-            const parts = entryUnit(item).split(' › ').filter(Boolean);
+        const add = (path: string) => {
+            const parts = path.split(' › ').filter(Boolean);
             for (let i = 1; i <= parts.length; i++) paths.add(parts.slice(0, i).join(' › '));
+        };
+        if (filterCompany && filterCompany !== NO_COMPANY) {
+            const company = companies.find(c => c.name === filterCompany);
+            if (company) for (const u of allUnits) if (u.companyId === company.id) add(unitPathById.get(u.id) || u.name);
+        }
+        for (const item of items) {
+            if (filterCompany && entryCompany(item) !== filterCompany && !(filterCompany === NO_COMPANY && !entryCompany(item))) continue;
+            add(entryUnit(item));
         }
         return Array.from(paths).sort();
-    }, [items, filterCompany]);
+    }, [items, filterCompany, companies, allUnits, unitPathById]);
+
+    const saveTag = async (tag: OrgSelection) => {
+        if (!tagTarget) return;
+        try {
+            await updateLibraryOrg(tagTarget, tag);
+            success(tag.companyId
+                ? `${tagTarget.length} role di-tag ke ${tag.unitPath || tag.companyName}.`
+                : `Tag organisasi dihapus dari ${tagTarget.length} role.`);
+            setSelectedIds(new Set());
+            onRefresh();
+        } catch (e: any) {
+            toastError(`Gagal menyimpan tag: ${e.message}`);
+            throw e;
+        }
+    };
+
+    const initialTag = (entries: LibraryEntry[]): OrgSelection => {
+        const first = entries[0];
+        if (!first || !entries.every(e => (e.companyId || null) === (first.companyId || null) && (e.orgUnitId || null) === (first.orgUnitId || null))) {
+            return EMPTY_ORG;
+        }
+        return first.companyId
+            ? { companyId: first.companyId, companyName: entryCompany(first) || null, unitId: first.orgUnitId || null, unitPath: entryUnit(first) || null }
+            : EMPTY_ORG;
+    };
 
     // Extract unique options for filters
     const uniqueRoles = useMemo(() => {
@@ -359,6 +451,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                                 {uniqueCompanies.map(c => (
                                     <option key={c} value={c}>{c}</option>
                                 ))}
+                                {hasUntagged && <option value={NO_COMPANY}>— Belum di-tag —</option>}
                             </select>
                         )}
 
@@ -368,7 +461,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                                 onChange={(e) => setFilterUnit(e.target.value)}
                                 className="px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 bg-white max-w-[260px]"
                             >
-                                <option value="">Semua Unit</option>
+                                <option value="">Semua Divisi / Bagian</option>
                                 {uniqueUnits.map(u => (
                                     <option key={u} value={u}>{'\u00A0\u00A0'.repeat(u.split(' › ').length - 1)}{u.split(' › ').pop()}</option>
                                 ))}
@@ -396,6 +489,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                 </div>
             ) : (
                 <>
+                    {viewMode === 'roles' && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-4 text-sm">
+                            {selectedIds.size > 0 ? (
+                                <div className="flex flex-wrap items-center gap-2 bg-brand-50 border border-brand-200 text-brand-800 rounded-lg px-3 py-2 w-full">
+                                    <span className="font-semibold">{selectedIds.size} role dipilih</span>
+                                    <button
+                                        onClick={() => setTagTarget(items.filter(i => selectedIds.has(i.id)))}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-brand-600 text-white font-medium hover:bg-brand-700"
+                                    >
+                                        <Building2 className="w-4 h-4" /> Tag organisasi
+                                    </button>
+                                    <button
+                                        onClick={() => setSelectedIds(new Set((filteredData as LibraryEntry[]).map(i => i.id)))}
+                                        className="px-2 py-1.5 rounded-md hover:bg-brand-100"
+                                    >
+                                        Pilih semua yang tampil ({(filteredData as LibraryEntry[]).length})
+                                    </button>
+                                    <button onClick={() => setSelectedIds(new Set())} className="px-2 py-1.5 rounded-md hover:bg-brand-100 ml-auto">Batal</button>
+                                </div>
+                            ) : (
+                                <span className="text-xs text-slate-500">
+                                    Centang kartu untuk men-tag beberapa role sekaligus ke perusahaan / divisi / bagian.
+                                </span>
+                            )}
+                        </div>
+                    )}
                     {viewMode === 'roles' ? (
                         // ROLES GRID VIEW
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -403,13 +522,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                                 <div
                                     key={item.id}
                                     onClick={() => onLoad(item)}
-                                    className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm hover:shadow-md hover:border-brand-300 transition-all cursor-pointer group relative"
+                                    className={`bg-white border rounded-xl p-6 shadow-sm hover:shadow-md hover:border-brand-300 transition-all cursor-pointer group relative ${selectedIds.has(item.id) ? 'border-brand-500 ring-1 ring-brand-500' : 'border-slate-200'}`}
                                 >
                                     <div className="flex justify-between items-start mb-4">
-                                        <div className="w-10 h-10 bg-amber-50 text-amber-600 rounded-lg flex items-center justify-center">
-                                            <BookOpen className="w-5 h-5" />
+                                        <div className="flex items-center gap-3">
+                                            <input
+                                                type="checkbox"
+                                                checked={selectedIds.has(item.id)}
+                                                onClick={e => e.stopPropagation()}
+                                                onChange={() => toggleSelected(item.id)}
+                                                className="w-4 h-4 accent-brand-600 cursor-pointer"
+                                                aria-label="Pilih role"
+                                            />
+                                            <div className="w-10 h-10 bg-amber-50 text-amber-600 rounded-lg flex items-center justify-center">
+                                                <BookOpen className="w-5 h-5" />
+                                            </div>
                                         </div>
                                         <div className="flex items-center gap-1">
+                                            {editingId !== item.id && (
+                                                <button
+                                                    onClick={(e) => { e.stopPropagation(); setTagTarget([item]); }}
+                                                    className="p-2 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
+                                                    title="Tag perusahaan / divisi / bagian"
+                                                >
+                                                    <Building2 className="w-4 h-4" />
+                                                </button>
+                                            )}
                                             {item.originalJobTitle && item.originalJobTitle !== item.jobTitle && editingId !== item.id && (
                                                 <button
                                                     onClick={(e) => handleRevertTitle(e, item.id)}
@@ -474,11 +612,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                                         </h3>
                                     )}
 
-                                    {(entryCompany(item) || entryUnit(item)) && (
+                                    {(entryCompany(item) || entryUnit(item)) ? (
                                         <div className="flex items-start gap-1.5 text-xs text-emerald-700 mb-2">
                                             <Building2 className="w-3.5 h-3.5 mt-0.5 shrink-0" />
                                             <span className="line-clamp-2">{[entryCompany(item), entryUnit(item)].filter(Boolean).join(' › ')}</span>
                                         </div>
+                                    ) : (
+                                        <button
+                                            onClick={(e) => { e.stopPropagation(); setTagTarget([item]); }}
+                                            className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-emerald-700 mb-2"
+                                        >
+                                            <Building2 className="w-3.5 h-3.5" /> Belum di-tag · Tag organisasi
+                                        </button>
                                     )}
 
                                     <div className="flex items-center gap-4 text-sm text-slate-500 mb-6">
@@ -508,6 +653,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                                         <tr>
                                             <th className="px-6 py-4 font-semibold text-slate-700">KPI Name</th>
                                             <th className="px-6 py-4 font-semibold text-slate-700">Role</th>
+                                            <th className="px-6 py-4 font-semibold text-slate-700">Organisasi</th>
                                             <th className="px-6 py-4 font-semibold text-slate-700">Perspective</th>
                                             <th className="px-6 py-4 font-semibold text-slate-700">Type</th>
                                             <th className="px-6 py-4 font-semibold text-slate-700">Unit</th>
@@ -525,6 +671,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                                                     {kpi.parentJobTitle.length > 50 && kpi.parentJobTitle.includes('Role:') 
                                                         ? kpi.parentJobTitle.split('Role:')[1]?.split('Tugas')[0]?.trim() || kpi.parentJobTitle 
                                                         : kpi.parentJobTitle}
+                                                </td>
+                                                <td className="px-6 py-4 text-xs text-slate-600 max-w-[240px]">
+                                                    {kpi.companyName || kpi.orgUnit ? (
+                                                        <>
+                                                            <div className="font-medium text-slate-700">{kpi.companyName || '-'}</div>
+                                                            {kpi.orgUnit && <div className="text-slate-500 line-clamp-2">{kpi.orgUnit}</div>}
+                                                        </>
+                                                    ) : <span className="text-slate-400">-</span>}
                                                 </td>
                                                 <td className="px-6 py-4">
                                                     <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700">
@@ -553,6 +707,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                         </div>
                     )}
                 </>
+            )}
+
+            {tagTarget && (
+                <OrgTagDialog
+                    subject={tagTarget.length === 1 ? tagTarget[0].jobTitle : `${tagTarget.length} role terpilih`}
+                    initial={initialTag(tagTarget)}
+                    onSave={saveTag}
+                    onClose={() => { setTagTarget(null); loadOrg(); }}
+                    onManage={onManageOrg}
+                />
             )}
         </div>
     );

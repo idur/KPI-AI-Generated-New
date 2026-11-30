@@ -758,6 +758,7 @@ function AppContent() {
               onLoad={handleLoadLibraryItem}
               onDelete={handleDeleteLibraryItem}
               onRefresh={loadLibrary}
+              onManageOrg={() => changeMode(AppMode.ORGANIZATION)}
             />
           </div>
         )}
