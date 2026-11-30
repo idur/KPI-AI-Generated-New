@@ -67,10 +67,8 @@ create policy "Users manage own org units"
   with check (
     auth.uid() = user_id
     and public.owns_company(company_id)
-    and (
-      parent_id is null
-      or exists (select 1 from public.org_units p where p.id = org_units.parent_id and p.company_id = org_units.company_id)
-    )
+    -- parent check moved to valid_parent_unit() in 20261201110000 (self-referencing
+    -- policies recurse in Postgres)
   );
 
 -- ---------------------------------------------------------- company_documents
