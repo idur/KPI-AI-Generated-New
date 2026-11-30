@@ -10,6 +10,8 @@ export type Body = {
   isTaskBasedMode?: boolean;
   limit?: number;
   language?: "id" | "en";
+  /** "bsc" = Balanced Scorecard (4 perspectives, default); "general" = no BSC, free performance categories. */
+  framework?: "bsc" | "general";
 };
 
 export const MAX_JOB_CHARS = 20_000;
@@ -19,7 +21,7 @@ const kpiItemSchema = {
   type: "object",
   properties: {
     roleName: { type: "string", description: "Nama Role/Jabatan spesifik pemilik KPI ini" },
-    perspective: { type: "string", description: "Perspektif BSC (Financial, Customer, Internal Process, Learning & Growth)" },
+    perspective: { type: "string", description: "Perspektif BSC (Financial, Customer, Internal Process, Learning & Growth), atau kategori kinerja jika tidak memakai BSC" },
     kpiName: { type: "string", description: "Nama Indikator Kinerja Utama" },
     type: { type: "string", description: "Jenis KPI (Outcome, Output, atau Activity)" },
     detail: { type: "string", description: "Penjelasan detail singkat tentang KPI ini" },
@@ -51,10 +53,17 @@ const SYSTEM_PROMPT =
   ". Required fields: " + kpiItemSchema.required.join(", ") +
   ". No markdown fences, no commentary.";
 
-export function buildPrompt({ jobDescription = "", documentText, isTaskBasedMode, limit, language }: Body): string {
+export function buildPrompt({ jobDescription = "", documentText, isTaskBasedMode, limit, language, framework }: Body): string {
   const langInstruction = language === "en"
     ? "IMPORTANT: Output ALL content strictly in ENGLISH. Do not mix with Indonesian. Use professional business English."
     : "Gunakan Bahasa Indonesia yang profesional.";
+
+  const useBsc = framework !== "general";
+  const frameworkInstruction = useBsc
+    ? "Pastikan KPI mencakup 4 perspektif Balanced Scorecard (Financial, Customer, Internal Process, Learning & Growth). Isi field 'perspective' dengan salah satu dari 4 perspektif tersebut."
+    : "JANGAN gunakan kerangka Balanced Scorecard. Kelompokkan setiap KPI ke dalam satu kategori/area kinerja yang paling relevan untuk peran ini " +
+      "(misalnya Kualitas, Produktivitas, Ketepatan Waktu, Efisiensi Biaya, Kepuasan Pelanggan, Kepatuhan, Kolaborasi, Pengembangan Kompetensi) " +
+      "dan isi field 'perspective' dengan nama kategori tersebut. Pilih kategori yang benar-benar sesuai dengan tugas peran, tidak harus semuanya dipakai.";
 
   if (isTaskBasedMode) {
     return `
@@ -66,7 +75,7 @@ export function buildPrompt({ jobDescription = "", documentText, isTaskBasedMode
       INSTRUKSI KHUSUS (WAJIB DIKUTI):
       1. Untuk SETIAP item "Tugas" yang tercantum dalam data di atas, Anda WAJIB merumuskan TEPAT 2 (DUA) KPI yang berbeda.
       ${limit ? `2. PENTING: Total KPI yang dihasilkan HARUS ANTARA 10 sampai ${limit} item secara keseluruhan. Jika tugas sedikit, satu tugas bisa memiliki lebih dari 2 KPI untuk mencapai minimal 10.` : "2. Jangan meringkas tugas. Minimal 10 KPI."}
-      3. Petakan setiap KPI ke dalam perspektif Balanced Scorecard yang paling relevan.
+      3. ${useBsc ? "Petakan setiap KPI ke dalam perspektif Balanced Scorecard yang paling relevan." : frameworkInstruction}
       4. PENTING: Sertakan teks asli "Tugas" yang menjadi dasar KPI tersebut di field 'task' pada output JSON.
       5. Identifikasi nama Role/Jabatan yang spesifik dari input dan masukkan ke field 'roleName'.
       6. Sertakan Rekomendasi Skema Skoring yang detail dan aplikatif.
@@ -94,7 +103,7 @@ export function buildPrompt({ jobDescription = "", documentText, isTaskBasedMode
         2. Berdasarkan role tersebut, buatlah daftar Key Performance Indicators (KPI) yang komprehensif dan relevan.
         ${limit ? `BATASAN PENTING: Buatlah MINIMAL 10 KPI dan MAKSIMAL ${limit} KPI.` : "Buatlah minimal 10 KPI."}
 
-        Pastikan KPI mencakup 4 perspektif Balanced Scorecard.
+        ${frameworkInstruction}
         Sertakan analisis mengenai Target Audiens, Tantangan Pengukuran, dan Rekomendasi Skema Skoring.
         ${langInstruction}
       `;
@@ -104,7 +113,7 @@ export function buildPrompt({ jobDescription = "", documentText, isTaskBasedMode
     Bertindaklah sebagai konsultan HR expert. Buatlah daftar Key Performance Indicators (KPI) yang komprehensif untuk Job Description / Role berikut: "${jobDescription}".
     ${limit ? `BATASAN PENTING: Buatlah MINIMAL 10 KPI dan MAKSIMAL ${limit} KPI. Jangan kurang dari 10.` : "Buatlah minimal 10 KPI."}
 
-    Pastikan KPI mencakup 4 perspektif Balanced Scorecard (Financial, Customer, Internal Process, Learning & Growth).
+    ${frameworkInstruction}
 
     Untuk setiap KPI, berikan analisis mendalam mencakup:
     1. Detail KPI standar (definisi, rumus, sumber data).
@@ -150,7 +159,13 @@ export type RouterResult = { items: any[]; truncated: boolean };
  * is dropped if the model rejects it. If the answer is cut off at the token
  * limit, the complete KPIs are salvaged and `truncated` is set.
  */
-export async function callRouter(apiKey: string, model: string, prompt: string, timeoutMs: number): Promise<RouterResult> {
+export async function callRouter(
+  apiKey: string,
+  model: string,
+  prompt: string,
+  timeoutMs: number,
+  onText?: (contentSoFar: string) => void,
+): Promise<RouterResult> {
   const formats: Array<Record<string, unknown> | null> = [
     { type: "json_schema", json_schema: { name: "kpi_list", schema: responseSchema, strict: false } },
     { type: "json_object" },
@@ -160,6 +175,7 @@ export async function callRouter(apiKey: string, model: string, prompt: string, 
   let lastError = "";
   let formatIndex = 0;
   let sendMaxTokens = true;
+  let useStream = Boolean(onText); // stream so partial KPIs can be shown while the model writes
 
   while (formatIndex < formats.length) {
     const response_format = formats[formatIndex];
@@ -172,6 +188,7 @@ export async function callRouter(apiKey: string, model: string, prompt: string, 
     };
     if (response_format) payload.response_format = response_format;
     if (sendMaxTokens) payload.max_tokens = MAX_OUTPUT_TOKENS;
+    if (useStream) payload.stream = true;
 
     let res: Response;
     try {
@@ -188,10 +205,15 @@ export async function callRouter(apiKey: string, model: string, prompt: string, 
       throw new ModelError(`Gagal menghubungi layanan AI: ${err?.message || err}`);
     }
 
-    const text = await res.text();
     if (!res.ok) {
+      const text = await res.text();
       lastError = `HTTP ${res.status}: ${text.slice(0, 500)}`;
       const badRequest = res.status === 400 || res.status === 422;
+      if (useStream && badRequest && /\bstream/i.test(text)) {
+        console.warn(`kpi: ${model} rejected stream=true, retrying without streaming`);
+        useStream = false;
+        continue;
+      }
       // Model caps output lower than we asked -> retry with its own default.
       if (sendMaxTokens && badRequest && /max_tokens|max_completion_tokens|max_output_tokens|maximum.{0,40}tokens/i.test(text)) {
         console.warn(`kpi: ${model} rejected max_tokens=${MAX_OUTPUT_TOKENS}, retrying without it`);
@@ -209,15 +231,27 @@ export async function callRouter(apiKey: string, model: string, prompt: string, 
       throw new ModelError(`Layanan AI menolak permintaan (${lastError})`, 502, res.status === 401);
     }
 
-    let data: any;
+    let content = "";
+    let finishReason: string | null = null;
     try {
-      data = JSON.parse(text);
-    } catch {
-      throw new ModelError("Respons layanan AI tidak valid.");
+      const isSse = (res.headers.get("content-type") || "").includes("text/event-stream");
+      if (isSse && res.body) {
+        ({ content, finishReason } = await readSse(res.body, onText));
+      } else {
+        const data: any = JSON.parse(await res.text());
+        const choice = data?.choices?.[0];
+        content = typeof choice?.message?.content === "string" ? choice.message.content : "";
+        finishReason = choice?.finish_reason ?? null;
+        if (content) onText?.(content);
+      }
+    } catch (err: any) {
+      if (err instanceof ModelError) throw err;
+      if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+        throw new ModelError("Model AI terlalu lama merespons. Coba lagi atau pilih model yang lebih cepat.", 504);
+      }
+      throw new ModelError(`Respons layanan AI tidak valid: ${err?.message || err}`);
     }
-    const choice = data?.choices?.[0];
-    const content: string = typeof choice?.message?.content === "string" ? choice.message.content : "";
-    const truncated = choice?.finish_reason === "length";
+    const truncated = finishReason === "length";
     const items = parseItems(content);
     if (items) return { items, truncated };
     if (truncated) {
@@ -230,6 +264,52 @@ export async function callRouter(apiKey: string, model: string, prompt: string, 
     formatIndex++;
   }
   throw new ModelError(`Model tidak mengembalikan JSON yang valid. ${lastError}`.trim());
+}
+
+/** Reads an OpenAI-style SSE stream, accumulating choices[0].delta.content. */
+async function readSse(
+  body: ReadableStream<Uint8Array>,
+  onText?: (contentSoFar: string) => void,
+): Promise<{ content: string; finishReason: string | null }> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  let finishReason: string | null = null;
+
+  const handleLine = (raw: string) => {
+    const line = raw.trim();
+    if (!line.startsWith("data:")) return;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    let evt: any;
+    try {
+      evt = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (evt?.error) throw new ModelError(`Layanan AI error saat streaming: ${JSON.stringify(evt.error).slice(0, 300)}`);
+    const choice = evt?.choices?.[0];
+    const delta = choice?.delta?.content ?? choice?.message?.content;
+    if (typeof delta === "string" && delta) {
+      content += delta;
+      onText?.(content);
+    }
+    if (choice?.finish_reason) finishReason = choice.finish_reason;
+  };
+
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) !== -1) {
+      handleLine(buffer.slice(0, nl));
+      buffer = buffer.slice(nl + 1);
+    }
+  }
+  if (buffer) handleLine(buffer);
+  return { content, finishReason };
 }
 
 /**
@@ -353,10 +433,34 @@ export async function generateWithFallback(
   apiKey: string,
   models: string[],
   prompt: string,
-  opts: { totalMs: number; firstShareMs: number; minItems: number; targetItems: number },
+  opts: {
+    totalMs: number;
+    firstShareMs: number;
+    minItems: number;
+    targetItems: number;
+    /** Called with the complete KPIs found so far while the model is still writing ([] = reset). */
+    onPartial?: (items: any[]) => void;
+  },
 ): Promise<{ items: any[]; model: string; attempts: Attempt[] }> {
   const attempts: Attempt[] = [];
   const deadline = Date.now() + opts.totalMs;
+  let shown = 0; // how many partial KPIs the caller currently shows
+
+  // Builds an onText handler that reports newly completed KPIs, on top of `base`.
+  const partialReporter = (base: any[]) => {
+    if (!opts.onPartial) return undefined;
+    let lastScan = 0;
+    return (content: string) => {
+      const now = Date.now();
+      if (now - lastScan < 700) return;
+      lastScan = now;
+      const partial = mergeItems(base, cleanItems(salvageItems(content)));
+      if (partial.length > shown) {
+        shown = partial.length;
+        opts.onPartial!(partial);
+      }
+    };
+  };
 
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
@@ -366,9 +470,14 @@ export async function generateWithFallback(
     const budget = i === 0 && left > 1 ? Math.min(opts.firstShareMs, remaining) : Math.floor(remaining / left);
     const started = Date.now();
     const modelDeadline = started + budget;
+    if (shown > 0) {
+      // A previous model showed partial KPIs and then failed: start over.
+      shown = 0;
+      opts.onPartial?.([]);
+    }
 
     try {
-      const first = await callRouter(apiKey, model, prompt, budget);
+      const first = await callRouter(apiKey, model, prompt, budget, partialReporter([]));
       let items = mergeItems([], cleanItems(first.items));
       let truncated = first.truncated;
       const wasTruncated = truncated;
@@ -379,7 +488,9 @@ export async function generateWithFallback(
         if (timeLeft < 15_000) break;
         continuations++;
         try {
-          const more = await callRouter(apiKey, model, continuationPrompt(prompt, items, opts.targetItems - items.length), timeLeft);
+          const more = await callRouter(
+            apiKey, model, continuationPrompt(prompt, items, opts.targetItems - items.length), timeLeft, partialReporter(items),
+          );
           items = mergeItems(items, cleanItems(more.items));
           truncated = more.truncated;
         } catch (err) {

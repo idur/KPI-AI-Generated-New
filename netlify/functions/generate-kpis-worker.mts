@@ -13,6 +13,7 @@ import { buildPrompt, generateWithFallback, minItemsFor, targetItemsFor, type At
 
 const TOTAL_BUDGET_MS = 13 * 60_000;  // stale-job sweep refunds after 16 min
 const FIRST_MODEL_SHARE_MS = 6 * 60_000;
+const PARTIAL_WRITE_EVERY_MS = 2_000;
 
 type JobRequest = Body & { models?: string[]; test?: boolean };
 
@@ -57,19 +58,52 @@ export default async (req: Request) => {
     }
   };
 
+  // Partial results: the KPIs completed so far are written to the job row
+  // (status stays 'running') so the browser can show them while the model
+  // is still writing. Writes are throttled and chained so the final 'done'
+  // update can never be overwritten by a late partial one.
+  let writes: Promise<unknown> = Promise.resolve();
+  let lastWrite = 0;
+  let pending: any[] | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const flush = () => {
+    timer = null;
+    const items = pending;
+    pending = null;
+    if (!items) return;
+    lastWrite = Date.now();
+    writes = writes
+      .then(() => admin.from("kpi_jobs").update({ result: { items, partial: true } }).eq("id", jobId).eq("status", "running"))
+      .catch(err => console.warn("generate-kpis-worker: partial write failed", err));
+  };
+  const onPartial = (items: any[]) => {
+    pending = items;
+    if (timer) return;
+    timer = setTimeout(flush, Math.max(0, PARTIAL_WRITE_EVERY_MS - (Date.now() - lastWrite)));
+  };
+  const settlePartials = async () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    pending = null;
+    await writes;
+  };
+
   try {
     const { items, model, attempts } = await generateWithFallback(routerKey, models, buildPrompt(request), {
       totalMs: TOTAL_BUDGET_MS,
       firstShareMs: FIRST_MODEL_SHARE_MS,
       minItems: minItemsFor(request.limit),
       targetItems: targetItemsFor(request.limit),
+      onPartial: request.test ? undefined : onPartial,
     });
+    await settlePartials();
     await admin
       .from("kpi_jobs")
       .update({ status: "done", model, result: { items, model, attempts } })
       .eq("id", jobId)
       .eq("status", "running");
   } catch (err: any) {
+    await settlePartials();
     console.error("generate-kpis-worker: all models failed", err);
     const attempts: Attempt[] = Array.isArray(err?.attempts) ? err.attempts : [];
     const suffix = claimed.spend_tx ? " Token tidak dipotong." : "";

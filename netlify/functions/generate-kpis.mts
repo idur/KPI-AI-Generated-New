@@ -48,6 +48,7 @@ export default async (req: Request) => {
     isTaskBasedMode: Boolean(body.isTaskBasedMode),
     limit,
     language: body.language === "en" ? "en" : "id",
+    framework: body.framework === "general" ? "general" : "bsc",
   };
 
   await refundStaleJobs(admin, user.id);

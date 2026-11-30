@@ -87,6 +87,7 @@ function AppContent() {
 
   const [error, setError] = useState<string | null>(null);
   const [language, setLanguage] = useState<'id' | 'en'>('id');
+  const [framework, setFramework] = useState<'bsc' | 'general'>('bsc');
 
   // AI State
   const [jobInput, setJobInput] = useState('');
@@ -274,7 +275,7 @@ function AppContent() {
             // Generate KPIs for this role
             // FIX: Pass 'role' as the jobDescription label explicitly so the UI uses just the Role Name
             // The server deducts 1 token per role (and refunds it if the model fails).
-            const roleKPIs = await generateKPIsFromJobDescription(combinedJobDescription, null, false, remainingTokens, language, undefined, role);
+            const roleKPIs = await generateKPIsFromJobDescription(combinedJobDescription, null, false, 20, language, undefined, role, framework);
 
             // Add Role metadata to KPIs (overwrite jobDescription with the specific Role Name)
             const kpisWithRole = roleKPIs.map(k => ({ ...k, jobDescription: role }));
@@ -337,7 +338,7 @@ function AppContent() {
           setLoadingStatus(`Menghasilkan KPI (${partialKpis.length} item)...`);
         };
 
-        const result = await generateKPIsFromJobDescription(finalJobInput, docInput, false, 20, language, onProgress);
+        const result = await generateKPIsFromJobDescription(finalJobInput, docInput, false, 20, language, onProgress, undefined, framework);
 
         // Update Job Title from AI result if available
         if (result.length > 0 && result[0].jobDescription && result[0].jobDescription !== "Untitled Role" && result[0].jobDescription !== "Uploaded Document") {
@@ -546,8 +547,17 @@ function AppContent() {
                     className="w-full h-32 px-4 py-3 text-slate-700 placeholder:text-slate-400 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-brand-500/20 focus:border-brand-400 focus:bg-white transition-all resize-none"
                   />
 
-                  {/* Language Selector - Bottom Right of Textarea */}
-                  <div className="absolute bottom-7 right-7">
+                  {/* Framework + Language Selectors - Bottom Right of Textarea */}
+                  <div className="absolute bottom-7 right-7 flex items-center gap-2">
+                    <select
+                      value={framework}
+                      onChange={(e) => setFramework(e.target.value as 'bsc' | 'general')}
+                      title="Kerangka pengelompokan KPI"
+                      className="text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-600 focus:outline-none focus:ring-2 focus:ring-brand-500/20 shadow-sm font-medium cursor-pointer hover:bg-slate-50"
+                    >
+                      <option value="bsc">📊 Balanced Scorecard</option>
+                      <option value="general">📋 Umum (tanpa BSC)</option>
+                    </select>
                     <select
                       value={language}
                       onChange={(e) => setLanguage(e.target.value as 'id' | 'en')}

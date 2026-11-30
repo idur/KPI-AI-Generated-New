@@ -11,12 +11,13 @@ export class GenerateError extends Error {
   }
 }
 
-const POLL_INTERVAL_MS = 3000;
+const POLL_INTERVAL_MS = 2000;
 const POLL_TIMEOUT_MS = 15 * 60_000;
 
-const waitForJob = async (jobId: unknown): Promise<any[]> => {
+const waitForJob = async (jobId: unknown, onPartial?: (items: any[]) => void): Promise<any[]> => {
   if (typeof jobId !== 'string') throw new GenerateError('Respons server tidak valid.', 500);
   const started = Date.now();
+  let shown = -1;
   while (Date.now() - started < POLL_TIMEOUT_MS) {
     await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
     const { data, error } = await supabase
@@ -30,6 +31,11 @@ const waitForJob = async (jobId: unknown): Promise<any[]> => {
     }
     if (data?.status === 'done') {
       return Array.isArray(data.result?.items) ? data.result.items : [];
+    }
+    // While running, the worker stores the KPIs completed so far.
+    if (data?.status === 'running' && onPartial && Array.isArray(data.result?.items) && data.result.items.length !== shown) {
+      shown = data.result.items.length;
+      onPartial(data.result.items);
     }
     if (data?.status === 'error') {
       throw new GenerateError(data.error || 'Gagal menghasilkan KPI. Token tidak dipotong.', 502);
@@ -45,7 +51,8 @@ export const generateKPIsFromJobDescription = async (
   limit?: number,
   language: 'id' | 'en' = 'id',
   onProgress?: (kpis: KPI[]) => void,
-  forcedJobLabel?: string // New optional parameter
+  forcedJobLabel?: string, // New optional parameter
+  framework: 'bsc' | 'general' = 'bsc'
 ): Promise<KPI[]> => {
 
   // The model is called server-side by the Netlify Function at /api/generate-kpis
@@ -70,6 +77,7 @@ export const generateKPIsFromJobDescription = async (
         isTaskBasedMode,
         limit,
         language,
+        framework,
       }),
     });
 
@@ -78,14 +86,9 @@ export const generateKPIsFromJobDescription = async (
       throw new GenerateError(payload?.error || `Gagal menghasilkan KPI (HTTP ${res.status}).`, res.status, payload?.code);
     }
 
-    // The server answers 202 with a job id; the model runs in a background
-    // function and we poll our own kpi_jobs row (RLS: own rows only).
-    const rawData: any[] = Array.isArray(payload?.items)
-      ? payload.items
-      : await waitForJob(payload?.jobId);
-
-    // Transform into internal KPI interface
-    const finalKPIs = rawData.map((item: any) => {
+    // Transform into internal KPI interface. Partial results get ids derived
+    // from their position so cards keep their identity between polls.
+    const toKPIs = (rawData: any[], partial = false): KPI[] => rawData.map((item: any, index: number) => {
       // Determine Job Description Label
       let jobDescLabel = "Uploaded Document";
 
@@ -111,7 +114,7 @@ export const generateKPIsFromJobDescription = async (
       }
 
       return {
-        id: generateId(),
+        id: partial ? `partial-${index}` : generateId(),
         jobDescription: jobDescLabel,
         perspective: item.perspective,
         kpiName: item.kpiName,
@@ -129,6 +132,15 @@ export const generateKPIsFromJobDescription = async (
         scoringSystem: item.scoringSystem
       };
     });
+
+    // The server answers 202 with a job id; the model runs in a background
+    // function and we poll our own kpi_jobs row (RLS: own rows only),
+    // showing the KPIs completed so far while the model is still writing.
+    const rawData: any[] = Array.isArray(payload?.items)
+      ? payload.items
+      : await waitForJob(payload?.jobId, onProgress ? (items) => onProgress(toKPIs(items, true)) : undefined);
+
+    const finalKPIs = toKPIs(rawData);
 
     // Call onProgress with final result if provided
     if (onProgress) onProgress(finalKPIs);
