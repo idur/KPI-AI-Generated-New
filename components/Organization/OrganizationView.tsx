@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Building2, Plus, Trash2, Save, Loader2, FileText, Network, Pencil, X, Check } from 'lucide-react';
+import { Building2, Plus, Trash2, Save, Loader2, FileText, Network, Pencil, X, Check, Upload, Download, AlertTriangle } from 'lucide-react';
+import { ImportPlan, downloadOrgTemplate, parseOrgFile, planImport, runImport } from '../../services/orgImport';
 import { useToast } from '../../contexts/ToastContext';
 import {
     Company, CompanyDocument, DocumentKind, DOCUMENT_KIND_LABEL, OrgUnit, UNIT_LEVELS,
@@ -285,11 +286,120 @@ const UnitForm: React.FC<{ draft: UnitDraft; onChange: (d: UnitDraft) => void; o
     </div>
 );
 
+const UnitImport: React.FC<{ companyId: string; units: OrgUnit[]; onDone: () => void; onClose: () => void }> = ({ companyId, units, onDone, onClose }) => {
+    const { success, error: toastError } = useToast();
+    const [fileName, setFileName] = useState('');
+    const [plan, setPlan] = useState<ImportPlan | null>(null);
+    const [parsing, setParsing] = useState(false);
+    const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+
+    const onFile = async (file: File | undefined) => {
+        if (!file) return;
+        setFileName(file.name);
+        setParsing(true);
+        setPlan(null);
+        try {
+            const { rows, errors } = await parseOrgFile(file);
+            setPlan(planImport(rows, errors, units));
+        } catch (e: any) {
+            toastError(`File tidak dapat dibaca: ${e.message}`);
+        } finally {
+            setParsing(false);
+        }
+    };
+
+    const doImport = async () => {
+        if (!plan?.rows.length) return;
+        setProgress({ done: 0, total: plan.rows.length });
+        try {
+            const res = await runImport(companyId, plan.rows, [...units], (done, total) => setProgress({ done, total }));
+            success(`Import selesai: ${res.created} unit dibuat, ${res.updated} unit diperbarui.`);
+            onDone();
+            onClose();
+        } catch (e: any) {
+            toastError(`Import berhenti: ${e.message}. Unit yang sudah dibuat tetap tersimpan; jalankan ulang untuk melanjutkan.`);
+            onDone();
+        } finally {
+            setProgress(null);
+        }
+    };
+
+    return (
+        <div className="mb-4 p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+            <div className="flex items-start justify-between gap-3">
+                <div>
+                    <div className="text-sm font-semibold text-slate-900">Import struktur dari CSV / Excel</div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                        Kolom: <span className="font-mono">Unit</span> (jalur dari atas, dipisah <span className="font-mono">&gt;</span>),
+                        <span className="font-mono"> Level</span> dan <span className="font-mono">Deskripsi</span> (opsional, untuk unit terakhir di jalur).
+                        Unit yang sudah ada dicocokkan berdasarkan nama; yang belum ada dibuat otomatis.
+                    </p>
+                </div>
+                <button onClick={onClose} className="p-1 text-slate-400 hover:text-slate-600" title="Tutup"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={() => downloadOrgTemplate('xlsx')} className={`${btnCls} border border-slate-300 bg-white hover:bg-slate-50`}><Download className="w-4 h-4" /> Template Excel</button>
+                <button type="button" onClick={() => downloadOrgTemplate('csv')} className={`${btnCls} border border-slate-300 bg-white hover:bg-slate-50`}><Download className="w-4 h-4" /> Template CSV</button>
+                <label className={`${btnCls} text-white bg-brand-600 hover:bg-brand-700 cursor-pointer`}>
+                    <Upload className="w-4 h-4" /> Pilih file
+                    <input type="file" accept=".csv,.xlsx,.xls,text/csv" className="hidden" onChange={e => { onFile(e.target.files?.[0]); e.target.value = ''; }} />
+                </label>
+                {fileName && <span className="text-xs text-slate-500 truncate max-w-[220px]">{fileName}</span>}
+                {parsing && <Loader2 className="w-4 h-4 animate-spin text-brand-600" />}
+            </div>
+
+            {plan && (
+                <div className="space-y-2">
+                    {plan.errors.length > 0 && (
+                        <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2 space-y-0.5">
+                            {plan.errors.slice(0, 8).map((e, i) => <div key={i} className="flex gap-1"><AlertTriangle className="w-3.5 h-3.5 shrink-0" />{e}</div>)}
+                            {plan.errors.length > 8 && <div>…dan {plan.errors.length - 8} lainnya</div>}
+                        </div>
+                    )}
+                    <div className="text-sm text-slate-700">
+                        {plan.rows.length} baris terbaca · <span className="font-semibold text-green-700">{plan.toCreate} unit baru</span> · <span className="font-semibold text-slate-800">{plan.toUpdate} unit diperbarui</span>
+                    </div>
+                    {plan.rows.length > 0 && (
+                        <div className="max-h-56 overflow-auto border border-slate-200 rounded bg-white">
+                            <table className="w-full text-xs">
+                                <thead className="bg-slate-50 text-slate-500 sticky top-0">
+                                    <tr><th className="text-left px-2 py-1">Unit</th><th className="text-left px-2 py-1">Level</th><th className="text-left px-2 py-1">Deskripsi</th></tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {plan.rows.slice(0, 50).map(r => (
+                                        <tr key={r.line}>
+                                            <td className="px-2 py-1 text-slate-800">{r.path.join(' › ')}</td>
+                                            <td className="px-2 py-1 text-slate-600">{r.level || <span className="text-slate-400">otomatis</span>}</td>
+                                            <td className="px-2 py-1 text-slate-500 line-clamp-1">{r.description || '-'}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                            {plan.rows.length > 50 && <div className="text-xs text-slate-400 px-2 py-1">…{plan.rows.length - 50} baris lainnya</div>}
+                        </div>
+                    )}
+                    <div className="flex justify-end gap-2">
+                        <button onClick={onClose} disabled={!!progress} className={`${btnCls} border border-slate-300 hover:bg-white`}>Batal</button>
+                        <button
+                            onClick={doImport}
+                            disabled={!!progress || (plan.toCreate === 0 && plan.toUpdate === 0)}
+                            className={`${btnCls} text-white bg-brand-600 hover:bg-brand-700`}
+                        >
+                            {progress ? <><Loader2 className="w-4 h-4 animate-spin" /> {progress.done}/{progress.total}</> : <><Check className="w-4 h-4" /> Import</>}
+                        </button>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+};
+
 const UnitTree: React.FC<{ companyId: string }> = ({ companyId }) => {
     const { error: toastError } = useToast();
     const [units, setUnits] = useState<OrgUnit[]>([]);
     const [draft, setDraft] = useState<UnitDraft | null>(null);
     const [saving, setSaving] = useState(false);
+    const [importing, setImporting] = useState(false);
 
     const load = async () => {
         try {
@@ -298,7 +408,7 @@ const UnitTree: React.FC<{ companyId: string }> = ({ companyId }) => {
             toastError(e.message);
         }
     };
-    useEffect(() => { load(); setDraft(null); }, [companyId]);
+    useEffect(() => { load(); setDraft(null); setImporting(false); }, [companyId]);
 
     const flat = useMemo(() => flattenUnits(units), [units]);
 
@@ -348,13 +458,19 @@ const UnitTree: React.FC<{ companyId: string }> = ({ companyId }) => {
             title="Struktur Organisasi"
             icon={<Network className="w-4 h-4 text-brand-600" />}
             hint="Susun unit bertingkat sesuai perusahaan Anda (Direktorat, Departemen, Divisi, Bagian, ...). KPI bisa di-tag ke unit mana pun."
-            action={!draft && (
-                <button onClick={() => setDraft({ parentId: null, name: '', level: 'Direktorat', description: '' })} className={`${btnCls} text-brand-700 bg-brand-50 hover:bg-brand-100`}>
-                    <Plus className="w-4 h-4" /> Unit tingkat atas
-                </button>
+            action={!draft && !importing && (
+                <div className="flex gap-2">
+                    <button onClick={() => setImporting(true)} className={`${btnCls} border border-slate-300 hover:bg-slate-50`}>
+                        <Upload className="w-4 h-4" /> Import CSV/Excel
+                    </button>
+                    <button onClick={() => setDraft({ parentId: null, name: '', level: 'Direktorat', description: '' })} className={`${btnCls} text-brand-700 bg-brand-50 hover:bg-brand-100`}>
+                        <Plus className="w-4 h-4" /> Unit tingkat atas
+                    </button>
+                </div>
             )}
         >
             <datalist id="org-unit-levels">{UNIT_LEVELS.map(l => <option key={l} value={l} />)}</datalist>
+            {importing && <UnitImport companyId={companyId} units={units} onDone={load} onClose={() => setImporting(false)} />}
             {formFor(null)}
             {flat.length === 0 && !draft ? (
                 <p className="text-sm text-slate-500">Belum ada unit. Anda tetap bisa generate KPI di level perusahaan.</p>
