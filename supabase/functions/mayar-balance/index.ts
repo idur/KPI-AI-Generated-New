@@ -10,13 +10,6 @@ const corsHeaders = {
     "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-const decodeBase64Url = (input: string): string => {
-    const base64 = input.replace(/-/g, '+').replace(/_/g, '/');
-    const padLength = (4 - (base64.length % 4)) % 4;
-    const padded = base64 + '='.repeat(padLength);
-    return atob(padded);
-};
-
 serve(async (req) => {
     // 1. Handle CORS
     if (req.method === "OPTIONS") {
@@ -65,13 +58,27 @@ serve(async (req) => {
             });
         }
 
-        const jwtPayload = JSON.parse(decodeBase64Url(parts[1]));
-        const userId = jwtPayload.sub;
-        const userEmailFromJwt = jwtPayload.email;
-
-        if (!userId) {
-            throw new Error("Invalid User ID from token");
+        const supabaseUrl = Deno.env.get("SUPABASE_URL");
+        const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+        if (!supabaseUrl || !serviceRoleKey) {
+            throw new Error("Server configuration error: Supabase env missing");
         }
+        const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
+
+        // Verify the JWT signature (this function runs with verify_jwt=false,
+        // and now writes to the DB, so a decoded-but-unverified token is not enough).
+        const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(token);
+        if (authError || !authData?.user) {
+            return new Response(JSON.stringify({
+                customerBalance: null,
+                error: { stage: 'auth', message: 'Invalid session' }
+            }), {
+                status: 200,
+                headers: { "Content-Type": "application/json", ...corsHeaders }
+            });
+        }
+        const userId = authData.user.id;
+        const userEmailFromJwt = authData.user.email;
 
         const apiKey = Deno.env.get("MAYAR_API_KEY");
         if (!apiKey) {
@@ -82,11 +89,7 @@ serve(async (req) => {
         let mayarCustomerId: string | undefined;
         let userEmail: string | undefined = userEmailFromJwt;
 
-        const supabaseUrl = Deno.env.get("SUPABASE_URL");
-        const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-
-        if (supabaseUrl && serviceRoleKey) {
-            const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
+        {
             const { data: tokenUser, error: dbError } = await supabaseAdmin
                 .from('user_tokens')
                 .select('mayar_customer_id, email')
@@ -169,6 +172,16 @@ serve(async (req) => {
                 attempts.push({ strategy, status, message: 'Unexpected response shape' });
                 lastError = json;
                 continue;
+            }
+
+            // Store the snapshot + "Mayar TopUp (sync)" history row server-side
+            // (the browser can no longer write user_tokens / token_transactions).
+            const { error: recordError } = await supabaseAdmin.rpc('record_mayar_balance', {
+                p_user_id: userId,
+                p_balance: Math.max(0, Math.floor(balance)),
+            });
+            if (recordError) {
+                console.error('[Mayar] record_mayar_balance failed:', recordError);
             }
 
             return new Response(JSON.stringify({

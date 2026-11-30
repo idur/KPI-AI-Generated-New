@@ -1,51 +1,63 @@
 import type { Config } from "@netlify/functions";
-import { GoogleGenAI, Type } from "@google/genai";
-import { createClient } from "@supabase/supabase-js";
+import { getCaller, getServiceClient, json, readModelSetting, ROUTER_BASE_URL } from "../lib/server.ts";
 
-// Server-side proxy for Gemini. The API key lives only in the Netlify
-// environment (GEMINI_API_KEY, no VITE_ prefix) and never reaches the browser.
-// Only signed-in Supabase users may call it.
+// KPI generation via the LLM router (OpenAI-compatible). Flow:
+//   1. verify the caller's Supabase session
+//   2. deduct 1 token server-side (spend_tokens RPC, service_role only)
+//   3. call the model chosen by the admin (app_settings.ai_model)
+//   4. refund the token if the model call fails
+// ROUTER_API_KEY and SUPABASE_SERVICE_ROLE_KEY live only in Netlify env vars.
 
 type Body = {
   jobDescription?: string;
-  fileData?: { base64: string; mimeType: string } | null;
+  documentText?: string | null; // text extracted in the browser from PDF/TXT
+  documentName?: string | null;
   isTaskBasedMode?: boolean;
   limit?: number;
   language?: "id" | "en";
 };
 
-const json = (status: number, data: unknown) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
+const MAX_JOB_CHARS = 20_000;
+const MAX_DOC_CHARS = 120_000;
+const MODEL_TIMEOUT_MS = 55_000; // Netlify sync functions stop at 60s
 
-const responseSchema = {
-  type: Type.ARRAY,
-  items: {
-    type: Type.OBJECT,
-    properties: {
-      roleName: { type: Type.STRING, description: "Nama Role/Jabatan spesifik pemilik KPI ini" },
-      perspective: { type: Type.STRING, description: "Perspektif BSC (Financial, Customer, Internal Process, Learning & Growth)" },
-      kpiName: { type: Type.STRING, description: "Nama Indikator Kinerja Utama" },
-      type: { type: Type.STRING, description: "Jenis KPI (Outcome, Output, atau Activity)" },
-      detail: { type: Type.STRING, description: "Penjelasan detail singkat tentang KPI ini" },
-      task: { type: Type.STRING, description: "Teks asli tugas dan tanggung jawab yang mendasari KPI ini (Copy dari input)" },
-      polarity: { type: Type.STRING, description: "Polaritas (Maximize/Minimize)" },
-      unit: { type: Type.STRING, description: "Satuan pengukuran" },
-      definition: { type: Type.STRING, description: "Definisi operasional KPI" },
-      dataSource: { type: Type.STRING, description: "Sumber data" },
-      formula: { type: Type.STRING, description: "Rumus perhitungan" },
-      measurement: { type: Type.STRING, description: "Frekuensi pengukuran" },
-      targetAudience: { type: Type.STRING, description: "Stakeholder utama" },
-      measurementChallenges: { type: Type.STRING, description: "Potensi hambatan pengukuran" },
-      scoringSystem: { type: Type.STRING, description: "Rekomendasi skema skoring lengkap dengan tabel/kriteria" },
-    },
-    required: ["perspective", "kpiName", "type", "detail", "polarity", "unit", "definition", "dataSource", "formula", "measurement"],
+const kpiItemSchema = {
+  type: "object",
+  properties: {
+    roleName: { type: "string", description: "Nama Role/Jabatan spesifik pemilik KPI ini" },
+    perspective: { type: "string", description: "Perspektif BSC (Financial, Customer, Internal Process, Learning & Growth)" },
+    kpiName: { type: "string", description: "Nama Indikator Kinerja Utama" },
+    type: { type: "string", description: "Jenis KPI (Outcome, Output, atau Activity)" },
+    detail: { type: "string", description: "Penjelasan detail singkat tentang KPI ini" },
+    task: { type: "string", description: "Teks asli tugas dan tanggung jawab yang mendasari KPI ini (Copy dari input)" },
+    polarity: { type: "string", description: "Polaritas (Maximize/Minimize)" },
+    unit: { type: "string", description: "Satuan pengukuran" },
+    definition: { type: "string", description: "Definisi operasional KPI" },
+    dataSource: { type: "string", description: "Sumber data" },
+    formula: { type: "string", description: "Rumus perhitungan" },
+    measurement: { type: "string", description: "Frekuensi pengukuran" },
+    targetAudience: { type: "string", description: "Stakeholder utama" },
+    measurementChallenges: { type: "string", description: "Potensi hambatan pengukuran" },
+    scoringSystem: { type: "string", description: "Rekomendasi skema skoring lengkap dengan tabel/kriteria" },
   },
+  required: ["perspective", "kpiName", "type", "detail", "polarity", "unit", "definition", "dataSource", "formula", "measurement"],
 };
 
-function buildPrompt({ jobDescription = "", fileData, isTaskBasedMode, limit, language }: Body): string {
+// json_schema needs an object at the top level, so the array is wrapped in { items }.
+const responseSchema = {
+  type: "object",
+  properties: { items: { type: "array", items: kpiItemSchema } },
+  required: ["items"],
+};
+
+const SYSTEM_PROMPT =
+  "You are an expert HR consultant. Respond ONLY with a JSON object of the form " +
+  '{"items": [ ...KPI objects... ]}. Each KPI object has these string fields: ' +
+  Object.keys(kpiItemSchema.properties).join(", ") +
+  ". Required fields: " + kpiItemSchema.required.join(", ") +
+  ". No markdown fences, no commentary.";
+
+function buildPrompt({ jobDescription = "", documentText, isTaskBasedMode, limit, language }: Body): string {
   const langInstruction = language === "en"
     ? "IMPORTANT: Output ALL content strictly in ENGLISH. Do not mix with Indonesian. Use professional business English."
     : "Gunakan Bahasa Indonesia yang profesional.";
@@ -72,10 +84,15 @@ function buildPrompt({ jobDescription = "", fileData, isTaskBasedMode, limit, la
     `;
   }
 
-  if (fileData) {
+  if (documentText) {
     return `
         Bertindaklah sebagai konsultan HR expert.
-        Analisis dokumen Job Description yang dilampirkan ini.
+        Analisis dokumen Job Description berikut (teks hasil ekstraksi dari file yang diunggah):
+
+        <<<DOKUMEN
+        ${documentText}
+        DOKUMEN>>>
+
         ${jobDescription ? `Konteks tambahan atau Judul Posisi: "${jobDescription}".` : ""}
 
         TUGAS UTAMA:
@@ -117,23 +134,114 @@ function buildPrompt({ jobDescription = "", fileData, isTaskBasedMode, limit, la
   `;
 }
 
+
+class ModelError extends Error {
+  constructor(message: string, public status = 502) {
+    super(message);
+  }
+}
+
+async function callRouter(apiKey: string, model: string, prompt: string): Promise<any[]> {
+  const formats: Array<Record<string, unknown> | null> = [
+    { type: "json_schema", json_schema: { name: "kpi_list", schema: responseSchema, strict: false } },
+    { type: "json_object" },
+    null, // last resort: plain text, parsed below
+  ];
+  const signal = AbortSignal.timeout(MODEL_TIMEOUT_MS);
+  let lastError = "";
+
+  for (const response_format of formats) {
+    const payload: Record<string, unknown> = {
+      model,
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: prompt },
+      ],
+    };
+    if (response_format) payload.response_format = response_format;
+
+    let res: Response;
+    try {
+      res = await fetch(`${ROUTER_BASE_URL}/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch (err: any) {
+      if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+        throw new ModelError("Model AI terlalu lama merespons. Coba lagi atau pilih model yang lebih cepat.", 504);
+      }
+      throw new ModelError(`Gagal menghubungi layanan AI: ${err?.message || err}`);
+    }
+
+    const text = await res.text();
+    if (!res.ok) {
+      lastError = `HTTP ${res.status}: ${text.slice(0, 500)}`;
+      // A model/provider that rejects structured output -> try the next, looser format.
+      if (response_format && (res.status === 400 || res.status === 422) && /response_format|json_schema|json_object|schema|structured/i.test(text)) {
+        console.warn(`generate-kpis: ${model} rejected ${(response_format as any).type}, falling back`);
+        continue;
+      }
+      throw new ModelError(`Layanan AI menolak permintaan (${lastError})`);
+    }
+
+    let data: any;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new ModelError("Respons layanan AI tidak valid.");
+    }
+    const choice = data?.choices?.[0];
+    const content: string = typeof choice?.message?.content === "string" ? choice.message.content : "";
+    const items = parseItems(content);
+    if (items) return items;
+    if (choice?.finish_reason === "length") {
+      throw new ModelError("Jawaban model terpotong (batas token). Coba model lain atau kurangi input.");
+    }
+    lastError = `unparseable content: ${content.slice(0, 200)}`;
+    console.warn("generate-kpis: could not parse model output", lastError);
+  }
+  throw new ModelError(`Model tidak mengembalikan JSON yang valid. ${lastError}`.trim());
+}
+
+function parseItems(content: string): any[] | null {
+  const cleaned = content.replace(/```(?:json)?/gi, "").trim();
+  const candidates = [cleaned];
+  const firstObj = cleaned.indexOf("{"), lastObj = cleaned.lastIndexOf("}");
+  if (firstObj !== -1 && lastObj > firstObj) candidates.push(cleaned.slice(firstObj, lastObj + 1));
+  const firstArr = cleaned.indexOf("["), lastArr = cleaned.lastIndexOf("]");
+  if (firstArr !== -1 && lastArr > firstArr) candidates.push(cleaned.slice(firstArr, lastArr + 1));
+
+  for (const c of candidates) {
+    try {
+      const parsed = JSON.parse(c);
+      if (Array.isArray(parsed)) return parsed;
+      if (parsed && typeof parsed === "object") {
+        for (const k of ["items", "kpis", "KPIs", "data", "results"]) {
+          if (Array.isArray(parsed[k])) return parsed[k];
+        }
+      }
+    } catch {
+      /* try next candidate */
+    }
+  }
+  return null;
+}
+
 export default async (req: Request) => {
   if (req.method !== "POST") return json(405, { error: "Method not allowed" });
 
-  const geminiKey = process.env.GEMINI_API_KEY;
-  const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const supabaseAnonKey = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
-  if (!geminiKey || !supabaseUrl || !supabaseAnonKey) {
-    console.error("generate-kpis: missing GEMINI_API_KEY or Supabase env vars");
+  const routerKey = process.env.ROUTER_API_KEY;
+  const admin = getServiceClient();
+  if (!routerKey || !admin) {
+    console.error("generate-kpis: missing ROUTER_API_KEY or SUPABASE_SERVICE_ROLE_KEY");
     return json(500, { error: "Server is not configured." });
   }
 
-  // Require a valid Supabase session so the endpoint can't be used anonymously.
-  const token = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-  if (!token) return json(401, { error: "Silakan login terlebih dahulu." });
-  const supabase = createClient(supabaseUrl, supabaseAnonKey, { auth: { persistSession: false } });
-  const { data: userData, error: userError } = await supabase.auth.getUser(token);
-  if (userError || !userData?.user) return json(401, { error: "Sesi tidak valid. Silakan login ulang." });
+  const caller = await getCaller(req);
+  if (caller.ok === false) return caller.res;
+  const { user } = caller;
 
   let body: Body;
   try {
@@ -142,29 +250,60 @@ export default async (req: Request) => {
     return json(400, { error: "Invalid JSON body" });
   }
 
-  const limit = typeof body.limit === "number" ? Math.max(1, Math.min(Math.floor(body.limit), 50)) : undefined;
-  const parts: any[] = [];
-  if (body.fileData?.base64 && body.fileData?.mimeType) {
-    parts.push({ inlineData: { data: body.fileData.base64, mimeType: body.fileData.mimeType } });
+  const jobDescription = typeof body.jobDescription === "string" ? body.jobDescription.slice(0, MAX_JOB_CHARS) : "";
+  const documentText = typeof body.documentText === "string" && body.documentText.trim()
+    ? body.documentText.slice(0, MAX_DOC_CHARS)
+    : null;
+  if (!jobDescription.trim() && !documentText) return json(400, { error: "Input kosong." });
+
+  const limit = typeof body.limit === "number" && Number.isFinite(body.limit)
+    ? Math.max(1, Math.min(Math.floor(body.limit), 50))
+    : undefined;
+  const prompt = buildPrompt({
+    jobDescription,
+    documentText,
+    isTaskBasedMode: Boolean(body.isTaskBasedMode),
+    limit,
+    language: body.language === "en" ? "en" : "id",
+  });
+
+  // 1 token per request, charged before the model call.
+  const label = (body.documentName || jobDescription.split("\n")[0] || "").trim().slice(0, 80);
+  const { data: spend, error: spendError } = await admin.rpc("spend_tokens", {
+    p_user_id: user.id,
+    p_amount: 1,
+    p_description: label ? `Generated KPIs: ${label}` : "Generated KPIs",
+  });
+  if (spendError) {
+    console.error("generate-kpis: spend_tokens failed", spendError);
+    return json(500, { error: "Gagal memproses token. Coba lagi." });
   }
-  parts.push({ text: buildPrompt({ ...body, limit }) });
+  if (!spend?.ok) {
+    return json(402, { error: "Token Anda tidak cukup. Silakan isi ulang token.", code: "INSUFFICIENT_TOKENS", balance: spend?.balance ?? 0 });
+  }
+
+  const refund = async () => {
+    const { error } = await admin.rpc("refund_spend", { p_transaction_id: spend.transaction_id });
+    if (error) console.error("generate-kpis: REFUND FAILED for tx", spend.transaction_id, error);
+  };
 
   try {
-    const ai = new GoogleGenAI({ apiKey: geminiKey });
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: { parts },
-      config: { responseMimeType: "application/json", responseSchema },
-    });
-    const text = (response.text || "").replace(/```json/g, "").replace(/```/g, "").trim();
-    const items = text ? JSON.parse(text) : [];
-    return json(200, { items });
+    const model = await readModelSetting(admin);
+    const items = await callRouter(routerKey, model, prompt);
+    if (!items.length) {
+      await refund();
+      return json(502, { error: "Model tidak menghasilkan KPI. Token tidak dipotong, silakan coba lagi." });
+    }
+    return json(200, { items, model, balance: spend.balance });
   } catch (err: any) {
-    console.error("generate-kpis: Gemini error", err);
-    return json(502, { error: err?.message || "Gagal menghubungi layanan AI." });
+    await refund();
+    console.error("generate-kpis: model error", err);
+    const status = err instanceof ModelError ? err.status : 502;
+    return json(status, { error: `${err?.message || "Gagal menghubungi layanan AI."} Token tidak dipotong.` });
   }
 };
 
 export const config: Config = {
   path: "/api/generate-kpis",
+  method: "POST",
 };

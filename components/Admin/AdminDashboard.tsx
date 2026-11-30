@@ -5,6 +5,9 @@ import { useToast } from '../../contexts/ToastContext';
 import { AddUserModal } from './AddUserModal';
 import { ConfirmDeleteModal } from '../ConfirmDeleteModal';
 import { supabase } from '../../services/supabaseClient';
+import { AiModelSettings } from './AiModelSettings';
+
+type AdminTab = 'users' | 'webhooks' | 'ai_model';
 
 type WebhookEventRow = {
     id: string;
@@ -37,7 +40,7 @@ export const AdminDashboard: React.FC = () => {
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     const [userToDelete, setUserToDelete] = useState<{ id: string; email: string } | null>(null);
 
-    const [activeTab, setActiveTab] = useState<'users' | 'webhooks'>('users');
+    const [activeTab, setActiveTab] = useState<AdminTab>('users');
 
     const [webhookEvents, setWebhookEvents] = useState<WebhookEventRow[]>([]);
     const [webhookLoading, setWebhookLoading] = useState(false);
@@ -64,7 +67,7 @@ export const AdminDashboard: React.FC = () => {
         if (nextHash !== window.location.hash) window.location.hash = nextHash;
     };
 
-    const setActiveTabPersisted = (tab: 'users' | 'webhooks') => {
+    const setActiveTabPersisted = (tab: AdminTab) => {
         setActiveTab(tab);
         try {
             localStorage.setItem('admin_dashboard_tab', tab);
@@ -180,7 +183,8 @@ export const AdminDashboard: React.FC = () => {
             }
         })();
 
-        const initialTab = (fromHash === 'webhooks' || fromStorage === 'webhooks') ? 'webhooks' : 'users';
+        const isTab = (v: string | null): v is AdminTab => v === 'users' || v === 'webhooks' || v === 'ai_model';
+        const initialTab: AdminTab = isTab(fromHash) ? fromHash : isTab(fromStorage) ? fromStorage : 'users';
         setActiveTab(initialTab);
 
         loadUsers();
@@ -332,10 +336,19 @@ export const AdminDashboard: React.FC = () => {
                     >
                         Webhook Verification
                     </button>
+                    <button
+                        type="button"
+                        onClick={() => setActiveTabPersisted('ai_model')}
+                        className={`pb-3 text-sm font-semibold transition-colors border-b-2 ${activeTab === 'ai_model' ? 'text-brand-700 border-brand-600' : 'text-slate-500 border-transparent hover:text-slate-700'}`}
+                    >
+                        AI Model
+                    </button>
                 </div>
             </div>
 
-            {activeTab === 'webhooks' ? (
+            {activeTab === 'ai_model' ? (
+                <AiModelSettings />
+            ) : activeTab === 'webhooks' ? (
                 <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
                     <div className="border-b border-slate-200 bg-slate-50 px-6 py-4 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
                         <div>

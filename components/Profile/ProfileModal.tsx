@@ -104,13 +104,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
             if (error) throw error;
 
             if (user) {
-                const { error: mayarError } = await supabase
-                    .from('user_tokens')
-                    .upsert({
-                        user_id: user.id,
-                        email: user.email
-                    }, { onConflict: 'user_id' });
-                if (mayarError) throw mayarError;
+                // Creates the token row if missing and syncs the email (server-side).
+                const { error: ensureError } = await supabase.rpc('ensure_my_token_row');
+                if (ensureError) throw ensureError;
                 window.dispatchEvent(new Event('tokens-updated'));
             }
 

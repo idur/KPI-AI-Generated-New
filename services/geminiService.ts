@@ -5,9 +5,15 @@ import { KPI } from "../types";
 // Helper to create a unique ID
 const generateId = () => Math.random().toString(36).substr(2, 9);
 
+export class GenerateError extends Error {
+  constructor(message: string, public status: number, public code?: string) {
+    super(message);
+  }
+}
+
 export const generateKPIsFromJobDescription = async (
   jobDescription: string,
-  fileData?: { base64: string; mimeType: string },
+  doc?: { text: string; name?: string } | null,
   isTaskBasedMode: boolean = false,
   limit?: number,
   language: 'id' | 'en' = 'id',
@@ -15,9 +21,9 @@ export const generateKPIsFromJobDescription = async (
   forcedJobLabel?: string // New optional parameter
 ): Promise<KPI[]> => {
 
-  // Gemini is called server-side by the Netlify Function at /api/generate-kpis,
-  // so the API key never ships to the browser. The user's Supabase session
-  // token authorizes the call.
+  // The model is called server-side by the Netlify Function at /api/generate-kpis
+  // (LLM router, model chosen by the admin). That function also deducts the
+  // token, so the browser never touches balances or API keys.
   const { data: { session } } = await supabase.auth.getSession();
   if (!session?.access_token) {
     throw new Error("Silakan login terlebih dahulu untuk menghasilkan KPI.");
@@ -30,12 +36,19 @@ export const generateKPIsFromJobDescription = async (
         'Content-Type': 'application/json',
         Authorization: `Bearer ${session.access_token}`,
       },
-      body: JSON.stringify({ jobDescription, fileData: fileData || null, isTaskBasedMode, limit, language }),
+      body: JSON.stringify({
+        jobDescription,
+        documentText: doc?.text || null,
+        documentName: forcedJobLabel || doc?.name || null,
+        isTaskBasedMode,
+        limit,
+        language,
+      }),
     });
 
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(payload?.error || `Gagal menghasilkan KPI (HTTP ${res.status}).`);
+      throw new GenerateError(payload?.error || `Gagal menghasilkan KPI (HTTP ${res.status}).`, res.status, payload?.code);
     }
 
     const rawData: any[] = Array.isArray(payload?.items) ? payload.items : [];
@@ -92,7 +105,7 @@ export const generateKPIsFromJobDescription = async (
     return finalKPIs;
 
   } catch (error) {
-    console.error("Gemini API Error:", error);
+    console.error("KPI generation error:", error);
     throw error;
   }
 };

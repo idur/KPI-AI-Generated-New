@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { generateKPIsFromJobDescription } from './services/geminiService';
+import { generateKPIsFromJobDescription, GenerateError } from './services/geminiService';
+import { extractDocumentText } from './services/documentText';
 import { getLibrary, saveToLibrary, deleteFromLibrary, updateLibraryItem } from './services/libraryServiceCloud';
 import { parseCSVLine } from './services/sheetService';
 import { KPI, LibraryEntry } from './types';
@@ -115,7 +116,7 @@ function AppContent() {
 
 
   // Token Hook
-  const { total: totalTokens, spendTokens, refresh: refreshTokens } = useTokens();
+  const { total: totalTokens, refresh: refreshTokens } = useTokens();
 
   const [isAdmin, setIsAdmin] = useState(false);
   const [isInvited, setIsInvited] = useState(false);
@@ -199,19 +200,6 @@ function AppContent() {
     }
   };
 
-  const fileToBase64 = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onload = () => {
-        const result = reader.result as string;
-        const base64 = result.split(',')[1];
-        resolve(base64);
-      };
-      reader.onerror = error => reject(error);
-    });
-  };
-
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!jobInput.trim() && !selectedFile) return;
@@ -285,16 +273,14 @@ function AppContent() {
           try {
             // Generate KPIs for this role
             // FIX: Pass 'role' as the jobDescription label explicitly so the UI uses just the Role Name
+            // The server deducts 1 token per role (and refunds it if the model fails).
             const roleKPIs = await generateKPIsFromJobDescription(combinedJobDescription, null, false, remainingTokens, language, undefined, role);
 
             // Add Role metadata to KPIs (overwrite jobDescription with the specific Role Name)
             const kpisWithRole = roleKPIs.map(k => ({ ...k, jobDescription: role }));
 
-            // Deduct tokens (1 per role)
-            const cost = 1;
-            await spendTokens(cost);
             refreshTokens();
-            remainingTokens -= cost;
+            remainingTokens -= 1;
 
             // Update State incrementally
             setKpis(prev => [...prev, ...kpisWithRole]);
@@ -303,6 +289,11 @@ function AppContent() {
 
           } catch (err) {
             console.error(`Error processing role ${role}:`, err);
+            if (err instanceof GenerateError && err.status === 402) {
+              setError(`Token habis setelah memproses ${processedCount} dari ${totalRoles} peran. Sisanya tidak diproses.`);
+              setShowBuyTokenModal(true);
+              break;
+            }
             // Continue to next role instead of stopping everything
             setError(prev => prev ? `${prev}\nGagal memproses ${role}.` : `Gagal memproses ${role}.`);
           }
@@ -317,19 +308,18 @@ function AppContent() {
       }
       // Standard PDF/Text Handling (Single Request)
       else {
-        let fileData: { base64: string; mimeType: string } | undefined = undefined;
+        // PDFs/TXT are converted to plain text in the browser so every model can read them.
+        let docInput: { text: string; name: string } | undefined = undefined;
         if (selectedFile) {
-          if (selectedFile.type === 'application/pdf') {
-            setLoadingStatus('Membaca file PDF...');
-            const base64 = await fileToBase64(selectedFile);
-            fileData = { base64, mimeType: selectedFile.type };
-          } else if (selectedFile.type === 'text/plain') {
-            setLoadingStatus('Membaca file teks...');
-            const textContent = await selectedFile.text();
-            // Convert text to base64 for consistency
-            const base64 = btoa(textContent);
-            fileData = { base64, mimeType: selectedFile.type };
+          const isPdf = selectedFile.type === 'application/pdf' || selectedFile.name.toLowerCase().endsWith('.pdf');
+          setLoadingStatus(isPdf ? 'Membaca file PDF...' : 'Membaca file teks...');
+          const text = await extractDocumentText(selectedFile);
+          if (!text) {
+            throw new Error(isPdf
+              ? 'Teks tidak dapat dibaca dari PDF ini (kemungkinan hasil scan/gambar). Gunakan PDF berisi teks atau tempel isi job description.'
+              : 'File kosong.');
           }
+          docInput = { text, name: selectedFile.name };
         }
 
         setLoadingStatus('Menghasilkan KPI...');
@@ -347,28 +337,24 @@ function AppContent() {
           setLoadingStatus(`Menghasilkan KPI (${partialKpis.length} item)...`);
         };
 
-        const result = await generateKPIsFromJobDescription(finalJobInput, fileData, false, 20, language, onProgress);
+        const result = await generateKPIsFromJobDescription(finalJobInput, docInput, false, 20, language, onProgress);
 
         // Update Job Title from AI result if available
         if (result.length > 0 && result[0].jobDescription && result[0].jobDescription !== "Untitled Role" && result[0].jobDescription !== "Uploaded Document") {
           setCurrentJobTitle(result[0].jobDescription);
         }
 
-        // Deduct Tokens (1 Token per request, regardless of KPI count)
-        const cost = 1;
-        await spendTokens(cost);
+        // 1 token was deducted server-side by /api/generate-kpis.
         refreshTokens();
-
-        if (cost > currentTotalTokens) {
-          // Should not happen if AI respects limit, but just in case
-          warning(`Peringatan: Token habis.`);
-        }
 
         setKpis(result);
         setMasterKpis(result);
       }
 
     } catch (err: any) {
+      if (err instanceof GenerateError && err.status === 402) {
+        setShowBuyTokenModal(true);
+      }
       setError(err.message || "Terjadi kesalahan saat generate KPI.");
     } finally {
       setLoading(false);
