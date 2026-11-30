@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { LibraryEntry, KPI } from '../types';
-import { Search, Grid, List, Filter, Trash2, ArrowRight, BookOpen, Calendar, Table as TableIcon, LayoutGrid, Download, Edit2, Check, X, RotateCcw, Loader2 } from 'lucide-react';
+import { Search, Grid, List, Filter, Trash2, ArrowRight, BookOpen, Calendar, Table as TableIcon, LayoutGrid, Download, Edit2, Check, X, RotateCcw, Loader2, Building2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { updateLibraryTitle, revertLibraryTitle } from '../services/libraryServiceCloud';
 import { useToast } from '../contexts/ToastContext';
@@ -21,11 +21,36 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
     const [filterRole, setFilterRole] = useState('');
     const [filterPerspective, setFilterPerspective] = useState('');
     const [filterType, setFilterType] = useState('');
+    const [filterCompany, setFilterCompany] = useState('');
+    const [filterUnit, setFilterUnit] = useState('');
 
     // Editing State
     const [editingId, setEditingId] = useState<string | null>(null);
     const [editTitle, setEditTitle] = useState('');
     const [isSaving, setIsSaving] = useState(false);
+
+    // Organisation tag of an entry (names are stored on its KPIs when generated)
+    const entryCompany = (item: LibraryEntry) => item.kpis.find(k => k.companyName)?.companyName || '';
+    const entryUnit = (item: LibraryEntry) => item.kpis.find(k => k.orgUnit)?.orgUnit || '';
+    // Picking a unit also matches everything below it ("Direktorat X" matches "Direktorat X › Divisi Y").
+    const unitMatches = (unit: string) => !filterUnit || unit === filterUnit || unit.startsWith(`${filterUnit} › `);
+    const orgMatches = (item: LibraryEntry) =>
+        (!filterCompany || entryCompany(item) === filterCompany) && unitMatches(entryUnit(item));
+
+    const uniqueCompanies = useMemo(() => {
+        return Array.from(new Set(items.map(entryCompany).filter(Boolean))).sort();
+    }, [items]);
+
+    // All unit paths (and their parents) of the chosen company
+    const uniqueUnits = useMemo(() => {
+        const paths = new Set<string>();
+        for (const item of items) {
+            if (filterCompany && entryCompany(item) !== filterCompany) continue;
+            const parts = entryUnit(item).split(' › ').filter(Boolean);
+            for (let i = 1; i <= parts.length; i++) paths.add(parts.slice(0, i).join(' › '));
+        }
+        return Array.from(paths).sort();
+    }, [items, filterCompany]);
 
     // Extract unique options for filters
     const uniqueRoles = useMemo(() => {
@@ -49,6 +74,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                 ...kpi,
                 parentJobTitle: item.jobTitle,
                 parentId: item.id,
+                parentOrgMatch: orgMatches(item),
                 parentUpdatedAt: item.updatedAt
             }))
         );
@@ -69,7 +95,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                 const matchesPerspective = filterPerspective ? kpi.perspective === filterPerspective : true;
                 const matchesType = filterType ? kpi.type === filterType : true;
 
-                return matchesSearch && matchesRole && matchesPerspective && matchesType;
+                return matchesSearch && matchesRole && matchesPerspective && matchesType && kpi.parentOrgMatch;
             });
         } else {
             // Role View: Show roles that match the criteria (or contain KPIs that match)
@@ -93,16 +119,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
 
                 // If search query is present, match either title OR content
                 // If filters are present, content MUST match filters
-                return matchesRoleFilter && (roleTitleMatches || hasMatchingKPI);
+                return matchesRoleFilter && orgMatches(item) && (roleTitleMatches || hasMatchingKPI);
             });
         }
-    }, [items, allKPIs, viewMode, searchQuery, filterRole, filterPerspective, filterType]);
+    }, [items, allKPIs, viewMode, searchQuery, filterRole, filterPerspective, filterType, filterCompany, filterUnit]);
 
     const handleResetFilters = () => {
         setSearchQuery('');
         setFilterRole('');
         setFilterPerspective('');
         setFilterType('');
+        setFilterCompany('');
+        setFilterUnit('');
     };
 
     // Editing Handlers
@@ -192,6 +220,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
 
         const worksheet = XLSX.utils.json_to_sheet(kpisToExport.map(k => ({
             "Role": k.parentJobTitle || k.jobDescription, // Fallback if parentJobTitle missing
+            "Perusahaan": k.companyName || '-',
+            "Unit Organisasi": k.orgUnit || '-',
             "Direktorat": k.direktorat || '-',
             "Divisi": k.divisi || '-',
             "Perspektif": k.perspective,
@@ -319,7 +349,33 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                             ))}
                         </select>
 
-                        {(searchQuery || filterRole || filterPerspective || filterType) && (
+                        {uniqueCompanies.length > 0 && (
+                            <select
+                                value={filterCompany}
+                                onChange={(e) => { setFilterCompany(e.target.value); setFilterUnit(''); }}
+                                className="px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 bg-white"
+                            >
+                                <option value="">Semua Perusahaan</option>
+                                {uniqueCompanies.map(c => (
+                                    <option key={c} value={c}>{c}</option>
+                                ))}
+                            </select>
+                        )}
+
+                        {uniqueUnits.length > 0 && (
+                            <select
+                                value={filterUnit}
+                                onChange={(e) => setFilterUnit(e.target.value)}
+                                className="px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 bg-white max-w-[260px]"
+                            >
+                                <option value="">Semua Unit</option>
+                                {uniqueUnits.map(u => (
+                                    <option key={u} value={u}>{'\u00A0\u00A0'.repeat(u.split(' › ').length - 1)}{u.split(' › ').pop()}</option>
+                                ))}
+                            </select>
+                        )}
+
+                        {(searchQuery || filterRole || filterPerspective || filterType || filterCompany || filterUnit) && (
                             <button
                                 onClick={handleResetFilters}
                                 className="px-3 py-2 text-sm text-red-600 hover:bg-red-50 rounded-lg transition-colors"
@@ -416,6 +472,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ items, onLoad, onDelet
                                                 ? item.jobTitle.split('Role:')[1]?.split('Tugas')[0]?.trim() || item.jobTitle
                                                 : item.jobTitle}
                                         </h3>
+                                    )}
+
+                                    {(entryCompany(item) || entryUnit(item)) && (
+                                        <div className="flex items-start gap-1.5 text-xs text-emerald-700 mb-2">
+                                            <Building2 className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                                            <span className="line-clamp-2">{[entryCompany(item), entryUnit(item)].filter(Boolean).join(' › ')}</span>
+                                        </div>
                                     )}
 
                                     <div className="flex items-center gap-4 text-sm text-slate-500 mb-6">

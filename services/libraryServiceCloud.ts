@@ -42,6 +42,8 @@ export const getLibrary = async (): Promise<LibraryEntry[]> => {
         jobTitle: item.job_title,
         originalJobTitle: item.original_job_title,
         kpis: item.kpi_data,
+        companyId: item.company_id ?? null,
+        orgUnitId: item.org_unit_id ?? null,
         createdAt: new Date(item.created_at).getTime(),
         updatedAt: new Date(item.created_at).getTime() // Using created_at as we don't have updated_at in DB
     }));
@@ -153,7 +155,9 @@ export const saveToLibrary = async (entry: LibraryEntry): Promise<void> => {
             user_id: user.id,
             job_title: entry.jobTitle,
             original_job_title: entry.originalJobTitle, // Support explicit original title if provided
-            kpi_data: entry.kpis
+            kpi_data: entry.kpis,
+            company_id: entry.companyId ?? null,
+            org_unit_id: entry.orgUnitId ?? null,
         });
 
     if (error) {

@@ -108,7 +108,8 @@ export const generateKPIsFromJobDescription = async (
   language: 'id' | 'en' = 'id',
   onProgress?: (kpis: KPI[]) => void,
   forcedJobLabel?: string, // New optional parameter
-  framework: 'bsc' | 'general' = 'bsc'
+  framework: 'bsc' | 'general' = 'bsc',
+  org?: { companyId: string | null; unitId: string | null } | null
 ): Promise<KPI[]> => {
 
   // The model is called server-side by the Netlify Function at /api/generate-kpis
@@ -134,6 +135,8 @@ export const generateKPIsFromJobDescription = async (
         limit,
         language,
         framework,
+        companyId: org?.companyId || null,
+        unitId: org?.unitId || null,
       }),
     });
 

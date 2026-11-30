@@ -12,6 +12,8 @@ export type Body = {
   language?: "id" | "en";
   /** "bsc" = Balanced Scorecard (4 perspectives, default); "general" = no BSC, free performance categories. */
   framework?: "bsc" | "general";
+  /** Company / unit context block, built server-side from the user's own company data. */
+  orgContext?: string | null;
 };
 
 export const MAX_JOB_CHARS = 20_000;
@@ -53,7 +55,23 @@ const SYSTEM_PROMPT =
   ". Required fields: " + kpiItemSchema.required.join(", ") +
   ". No markdown fences, no commentary.";
 
-export function buildPrompt({ jobDescription = "", documentText, isTaskBasedMode, limit, language, framework }: Body): string {
+export function buildPrompt(body: Body): string {
+  const base = buildBasePrompt(body);
+  if (!body.orgContext?.trim()) return base;
+  return `
+    KONTEKS ORGANISASI (data perusahaan milik pengguna):
+    <<<KONTEKS
+    ${body.orgContext.trim()}
+    KONTEKS>>>
+
+    Gunakan konteks di atas untuk menyelaraskan KPI dengan visi, misi, sasaran strategis, dan target perusahaan
+    serta fungsi unit organisasinya. Prioritaskan KPI yang mendukung sasaran strategis yang relevan untuk peran ini.
+    Jika sebuah KPI mendukung sasaran atau target tertentu, sebutkan keterkaitannya secara singkat di field 'detail'.
+    Jangan memaksakan target perusahaan yang tidak relevan dengan peran ini.
+  ` + base;
+}
+
+function buildBasePrompt({ jobDescription = "", documentText, isTaskBasedMode, limit, language, framework }: Body): string {
   const langInstruction = language === "en"
     ? "IMPORTANT: Output ALL content strictly in ENGLISH. Do not mix with Indonesian. Use professional business English."
     : "Gunakan Bahasa Indonesia yang profesional.";

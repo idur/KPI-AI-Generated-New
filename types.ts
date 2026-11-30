@@ -30,6 +30,11 @@ export interface KPI {
   // New fields for PID Library
   direktorat?: string;
   divisi?: string;
+  // Organisation tag (company + any unit of its tree)
+  companyId?: string | null;
+  companyName?: string | null;
+  orgUnitId?: string | null;
+  orgUnit?: string | null; // unit path, e.g. "Direktorat Keuangan › Divisi Akuntansi"
 }
 
 export interface SheetConfig {
@@ -44,6 +49,8 @@ export interface LibraryEntry {
   createdAt: number;
   updatedAt: number;
   kpis: KPI[];
+  companyId?: string | null;
+  orgUnitId?: string | null;
 }
 
 export interface UserProfile {

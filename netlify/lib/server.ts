@@ -77,9 +77,9 @@ export async function readModelList(client: SupabaseClient): Promise<string[]> {
   return [typeof single === "string" && single.trim() ? single.trim() : DEFAULT_MODEL];
 }
 
-/** Hands a kpi_jobs row to the background worker, which answers 202 right away. */
-export async function startWorker(reqUrl: string, jobId: string): Promise<void> {
-  const res = await fetch(new URL("/api/generate-kpis-worker", reqUrl), {
+/** Hands a job (kpi_jobs row, or a company document to summarize) to a background worker, which answers 202 right away. */
+export async function startWorker(reqUrl: string, jobId: string, path = "/api/generate-kpis-worker"): Promise<void> {
+  const res = await fetch(new URL(path, reqUrl), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ jobId }),

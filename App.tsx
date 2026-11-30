@@ -21,12 +21,26 @@ import { AdminDashboard } from './components/Admin/AdminDashboard';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
 import { LandingPage } from './components/LandingPage';
 import { SetPassword } from './components/Auth/SetPassword';
-import { Bot, Search, Loader2, Database, Upload, FileText, X, BookOpen, RefreshCw, Info, FileSpreadsheet, LogOut, History, ArrowRight, User, Shield } from 'lucide-react';
+import { OrganizationView } from './components/Organization/OrganizationView';
+import { OrgContextPicker, OrgSelection, EMPTY_ORG } from './components/Organization/OrgContextPicker';
+import { listUnits, resolveUnitPath, flattenUnits, OrgUnit } from './services/orgService';
+import { Bot, Search, Loader2, Database, Upload, FileText, X, BookOpen, RefreshCw, Info, FileSpreadsheet, LogOut, History, ArrowRight, User, Shield, Building2 } from 'lucide-react';
+
+/** Adds the company / unit tag to generated KPIs. */
+const tagKpis = (list: KPI[], tag: { companyId: string | null; companyName: string | null; unitId: string | null; unitPath: string | null }): KPI[] =>
+  list.map(k => ({
+    ...k,
+    companyId: tag.companyId,
+    companyName: tag.companyName,
+    orgUnitId: tag.unitId,
+    orgUnit: tag.unitPath,
+  }));
 
 enum AppMode {
   AI_GENERATOR = 'AI Generator',
   MY_LIBRARY = 'My Library',
   TOKEN_HISTORY = 'Token History',
+  ORGANIZATION = 'Organization',
   ADMIN_DASHBOARD = 'Admin Dashboard'
 }
 
@@ -39,6 +53,8 @@ const getRouteFromHash = (): AppMode => {
       return AppMode.MY_LIBRARY;
     case '/history':
       return AppMode.TOKEN_HISTORY;
+    case '/organisasi':
+      return AppMode.ORGANIZATION;
     case '/admin':
       return AppMode.ADMIN_DASHBOARD;
     default:
@@ -54,6 +70,9 @@ const setHashFromMode = (mode: AppMode) => {
       break;
     case AppMode.TOKEN_HISTORY:
       window.location.hash = '#/history';
+      break;
+    case AppMode.ORGANIZATION:
+      window.location.hash = '#/organisasi';
       break;
     case AppMode.ADMIN_DASHBOARD:
       window.location.hash = '#/admin';
@@ -88,6 +107,7 @@ function AppContent() {
   const [error, setError] = useState<string | null>(null);
   const [language, setLanguage] = useState<'id' | 'en'>('id');
   const [framework, setFramework] = useState<'bsc' | 'general'>('bsc');
+  const [org, setOrg] = useState<OrgSelection>(EMPTY_ORG);
 
   // AI State
   const [jobInput, setJobInput] = useState('');
@@ -226,39 +246,63 @@ function AppContent() {
         const text = await selectedFile.text();
         const lines = text.split('\n').filter(l => l.trim() !== '');
 
-        // 1. Group tasks by Role
-        const roleTasks: Record<string, string[]> = {};
+        // 1. Group tasks by Unit (optional 3rd column) + Role
+        //    Unit is a path like "Direktorat Keuangan > Divisi Akuntansi".
+        const groups: Array<{ role: string; unitPath: string[]; tasks: string[] }> = [];
+        const groupIndex = new Map<string, number>();
 
         for (let i = 1; i < lines.length; i++) { // Skip header
           const cols = parseCSVLine(lines[i]);
           if (cols.length >= 2) {
             const r = cols[0]?.replace(/^"|"$/g, '').trim();
             const t = cols[1]?.replace(/^"|"$/g, '').trim();
+            const unitPath = (cols[2] || '').replace(/^"|"$/g, '').split(/\s*[>›]\s*/).map(p => p.trim()).filter(Boolean);
             if (r && t) {
-              if (!roleTasks[r]) {
-                roleTasks[r] = [];
+              const key = `${unitPath.join('>').toLowerCase()}||${r}`;
+              if (!groupIndex.has(key)) {
+                groupIndex.set(key, groups.length);
+                groups.push({ role: r, unitPath, tasks: [] });
               }
-              roleTasks[r].push(t);
+              groups[groupIndex.get(key)!].tasks.push(t);
             }
           }
         }
 
-        const roles = Object.keys(roleTasks);
+        const roles = groups.map(g => g.role);
 
-        if (roles.length === 0) {
-          setError("CSV tidak memiliki data yang valid. Pastikan format: Role, Tugas");
+        if (groups.length === 0) {
+          setError("CSV tidak memiliki data yang valid. Pastikan format: Role, Tugas, Unit (kolom Unit opsional).");
           setLoading(false);
           return;
         }
 
+        // Units of the selected company, so CSV unit paths can be matched (missing ones are created).
+        const companyUnits: OrgUnit[] = org.companyId ? await listUnits(org.companyId).catch(() => []) : [];
+        const unitPathOf = (id: string | null) => flattenUnits(companyUnits).find(u => u.id === id)?.path ?? null;
+
         // 2. Process each Role sequentially
         let remainingTokens = currentTotalTokens;
-        const totalRoles = roles.length;
+        const totalRoles = groups.length;
         let processedCount = 0;
 
         for (let i = 0; i < totalRoles; i++) {
-          const role = roles[i];
-          const tasks = roleTasks[role];
+          const { role, tasks, unitPath } = groups[i];
+
+          // Unit for this row: CSV column if given, else the unit picked in the form.
+          let tag: OrgSelection = org;
+          if (unitPath.length) {
+            if (org.companyId) {
+              try {
+                const unit = await resolveUnitPath(org.companyId, unitPath, companyUnits);
+                tag = { ...org, unitId: unit?.id ?? null, unitPath: unit ? unitPathOf(unit.id) : null };
+              } catch (err: any) {
+                console.warn('Could not resolve unit path', unitPath, err);
+                tag = { ...org, unitId: null, unitPath: unitPath.join(' › ') };
+              }
+            } else {
+              tag = { ...EMPTY_ORG, unitPath: unitPath.join(' › ') };
+            }
+          }
 
           // Check remaining tokens
           if (remainingTokens <= 0) {
@@ -275,10 +319,13 @@ function AppContent() {
             // Generate KPIs for this role
             // FIX: Pass 'role' as the jobDescription label explicitly so the UI uses just the Role Name
             // The server deducts 1 token per role (and refunds it if the model fails).
-            const roleKPIs = await generateKPIsFromJobDescription(combinedJobDescription, null, false, 20, language, undefined, role, framework);
+            const roleKPIs = await generateKPIsFromJobDescription(
+              combinedJobDescription, null, false, 20, language, undefined, role, framework,
+              tag.companyId ? { companyId: tag.companyId, unitId: tag.unitId } : null,
+            );
 
-            // Add Role metadata to KPIs (overwrite jobDescription with the specific Role Name)
-            const kpisWithRole = roleKPIs.map(k => ({ ...k, jobDescription: role }));
+            // Add Role + organisation metadata to KPIs (overwrite jobDescription with the specific Role Name)
+            const kpisWithRole = tagKpis(roleKPIs, tag).map(k => ({ ...k, jobDescription: role }));
 
             refreshTokens();
             remainingTokens -= 1;
@@ -333,12 +380,18 @@ function AppContent() {
         }
 
         const onProgress = (partialKpis: KPI[]) => {
-          setKpis(partialKpis);
-          setMasterKpis(partialKpis);
+          setKpis(tagKpis(partialKpis, org));
+          setMasterKpis(tagKpis(partialKpis, org));
           setLoadingStatus(`Menghasilkan KPI (${partialKpis.length} item)...`);
         };
 
-        const result = await generateKPIsFromJobDescription(finalJobInput, docInput, false, 20, language, onProgress, undefined, framework);
+        const result = tagKpis(
+          await generateKPIsFromJobDescription(
+            finalJobInput, docInput, false, 20, language, onProgress, undefined, framework,
+            org.companyId ? { companyId: org.companyId, unitId: org.unitId } : null,
+          ),
+          org,
+        );
 
         // Update Job Title from AI result if available
         if (result.length > 0 && result[0].jobDescription && result[0].jobDescription !== "Untitled Role" && result[0].jobDescription !== "Uploaded Document") {
@@ -367,25 +420,30 @@ function AppContent() {
     if (!currentJobTitle) return;
 
     try {
-      // Group KPIs by jobDescription (Role)
+      // Group KPIs by Role + organisation tag (the same role can exist in several units)
       const kpisByRole: Record<string, KPI[]> = {};
-      
+
       kpisToSave.forEach(kpi => {
         const role = kpi.jobDescription || "Untitled Role";
-        if (!kpisByRole[role]) {
-          kpisByRole[role] = [];
+        const key = `${role}||${kpi.companyId || ''}||${kpi.orgUnitId || kpi.orgUnit || ''}`;
+        if (!kpisByRole[key]) {
+          kpisByRole[key] = [];
         }
-        kpisByRole[role].push(kpi);
+        kpisByRole[key].push(kpi);
       });
 
-      const roles = Object.keys(kpisByRole);
-      
-      // Save each group as a separate library entry
-      for (const role of roles) {
+      const keys = Object.keys(kpisByRole);
+      const roles = keys.map(k => kpisByRole[k][0].jobDescription || "Untitled Role");
+
+      // Save each group as a separate library entry, tagged with its company / unit
+      for (const key of keys) {
+        const first = kpisByRole[key][0];
         await saveToLibrary({
           id: crypto.randomUUID(),
-          jobTitle: role, // Use the role name as the title
-          kpis: kpisByRole[role],
+          jobTitle: first.jobDescription || "Untitled Role", // Use the role name as the title
+          kpis: kpisByRole[key],
+          companyId: first.companyId || null,
+          orgUnitId: first.orgUnitId || null,
           createdAt: Date.now(),
           updatedAt: Date.now()
         });
@@ -506,6 +564,14 @@ function AppContent() {
                 <BookOpen className="w-4 h-4" />
                 <span className="hidden sm:inline">My Library</span>
                 <span className="sm:hidden">Lib</span>
+              </button>
+              <button
+                onClick={() => changeMode(AppMode.ORGANIZATION)}
+                className={`flex items-center gap-2 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg text-xs sm:text-sm font-medium transition-all whitespace-nowrap ${mode === AppMode.ORGANIZATION ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : 'text-slate-600 hover:bg-slate-100'}`}
+              >
+                <Building2 className="w-4 h-4" />
+                <span className="hidden sm:inline">Organisasi</span>
+                <span className="sm:hidden">Org</span>
               </button>
               <button
                 onClick={() => changeMode(AppMode.TOKEN_HISTORY)}
@@ -634,6 +700,17 @@ function AppContent() {
                 {/* Divider */}
                 <div className="border-t border-slate-200"></div>
 
+                {/* Organisation context (company / unit) */}
+                <OrgContextPicker
+                  value={org}
+                  onChange={setOrg}
+                  disabled={loading}
+                  onManage={() => changeMode(AppMode.ORGANIZATION)}
+                />
+
+                {/* Divider */}
+                <div className="border-t border-slate-200"></div>
+
                 {/* Generate Button Section */}
                 <div className="p-4">
                   <button
@@ -683,6 +760,11 @@ function AppContent() {
               onRefresh={loadLibrary}
             />
           </div>
+        )}
+
+        {/* --- ORGANIZATION MODE --- */}
+        {mode === AppMode.ORGANIZATION && (
+          <OrganizationView />
         )}
 
         {/* --- TOKEN HISTORY MODE --- */}

@@ -55,7 +55,7 @@ const csvRole = (jobDescription: string): string | undefined => {
 export const getGenerationResult = async (jobId: string): Promise<{ kpis: KPI[]; title: string; partial: boolean }> => {
     const { data, error } = await supabase
         .from('kpi_jobs')
-        .select('status, result, jobDescription:request->>jobDescription')
+        .select('status, result, jobDescription:request->>jobDescription, companyId:request->>companyId, companyName:request->>companyName, unitId:request->>unitId, unitPath:request->>unitPath')
         .eq('id', jobId)
         .maybeSingle();
 
@@ -65,7 +65,13 @@ export const getGenerationResult = async (jobId: string): Promise<{ kpis: KPI[];
     const items: any[] = Array.isArray(data.result?.items) ? data.result.items : [];
     const jobDescription: string = data.jobDescription || '';
     const role = csvRole(jobDescription);
-    const kpis = mapRawKPIs(items, { jobDescription, forcedJobLabel: role });
+    const kpis = mapRawKPIs(items, { jobDescription, forcedJobLabel: role }).map(k => ({
+        ...k,
+        companyId: data.companyId || null,
+        companyName: data.companyName || null,
+        orgUnitId: data.unitId || null,
+        orgUnit: data.unitPath || null,
+    }));
     const title = role || kpis[0]?.jobDescription || jobDescription.split('\n')[0].slice(0, 80) || 'Hasil Generate';
     return { kpis, title, partial: data.status !== 'done' };
 };

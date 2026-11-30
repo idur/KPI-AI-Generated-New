@@ -132,7 +132,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ kpis, jobTitle, onSaveToLi
     if (kpisToExport.length === 0) return;
 
     const headers = [
-      "Role (Jabatan)", "Direktorat", "Divisi", "Perspektif BSC", "KPI Name", "Type",
+      "Role (Jabatan)", "Perusahaan", "Unit Organisasi", "Direktorat", "Divisi", "Perspektif", "KPI Name", "Type",
       "Tugas & Tanggung Jawab", "Detail", "Polarity", "Unit",
       "Definition", "Data Source", "Formula", "Measurement",
       "Target Audience", "Measurement Challenges"
@@ -142,6 +142,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ kpis, jobTitle, onSaveToLi
       headers.join(','),
       ...kpisToExport.map(k => [
         `"${k.jobDescription}"`,
+        `"${k.companyName || '-'}"`,
+        `"${k.orgUnit || '-'}"`,
         `"${k.direktorat || '-'}"`,
         `"${k.divisi || '-'}"`,
         `"${k.perspective}"`,
@@ -176,6 +178,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ kpis, jobTitle, onSaveToLi
 
     const worksheet = XLSX.utils.json_to_sheet(kpisToExport.map(k => ({
       "Role": k.jobDescription,
+      "Perusahaan": k.companyName || '-',
+      "Unit Organisasi": k.orgUnit || '-',
       "Direktorat": k.direktorat || '-',
       "Divisi": k.divisi || '-',
       "Perspektif": k.perspective,

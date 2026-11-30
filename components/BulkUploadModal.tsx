@@ -78,7 +78,7 @@ export const BulkUploadModal: React.FC<BulkUploadModalProps> = ({ isOpen, onClos
                                     <FileSpreadsheet className="w-5 h-5 text-white" />
                                 </div>
                                 <h3 className="font-bold text-amber-900 mb-1">Format Simpel</h3>
-                                <p className="text-sm text-amber-700">Hanya 2 kolom: Role & Tugas</p>
+                                <p className="text-sm text-amber-700">Role & Tugas, plus kolom Unit (opsional)</p>
                             </div>
                         </div>
 
@@ -95,8 +95,9 @@ export const BulkUploadModal: React.FC<BulkUploadModalProps> = ({ isOpen, onClos
                                     <div>
                                         <strong className="text-slate-900">Header Baris Pertama:</strong>
                                         <code className="block mt-1 bg-white px-3 py-2 rounded-lg text-sm border border-slate-200 font-mono text-blue-600">
-                                            Role,Tugas
+                                            Role,Tugas,Unit
                                         </code>
+                                        <p className="text-xs text-slate-500 mt-1">File lama dengan 2 kolom (Role,Tugas) tetap bisa dipakai.</p>
                                     </div>
                                 </div>
 
@@ -125,6 +126,21 @@ export const BulkUploadModal: React.FC<BulkUploadModalProps> = ({ isOpen, onClos
                                 <div className="flex items-start gap-3">
                                     <CheckCircle2 className="w-5 h-5 text-green-600 flex-shrink-0 mt-0.5" />
                                     <div className="flex-1">
+                                        <strong className="text-slate-900">Kolom 3 (Unit) – opsional:</strong>
+                                        <p className="text-sm text-slate-600 mt-1">
+                                            Jalur unit organisasi, dipisah tanda <code className="font-mono">&gt;</code>. Pilih perusahaan di form Generator sebelum upload:
+                                            unit yang cocok (nama sama) dipakai, unit yang belum ada dibuat otomatis di perusahaan itu, dan KPI di-tag ke unit tersebut.
+                                            Jika kosong, dipakai unit yang dipilih di form.
+                                        </p>
+                                        <div className="bg-white px-3 py-2 rounded-lg text-sm border border-slate-200 mt-2">
+                                            <span className="text-slate-500">Contoh:</span> <span className="text-slate-900 font-medium">Direktorat Keuangan &gt; Divisi Akuntansi</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="flex items-start gap-3">
+                                    <CheckCircle2 className="w-5 h-5 text-green-600 flex-shrink-0 mt-0.5" />
+                                    <div className="flex-1">
                                         <strong className="text-slate-900">Multiple Tasks:</strong>
                                         <p className="text-sm text-slate-600 mt-1">Setiap tugas untuk role yang sama ditulis di baris terpisah</p>
                                     </div>
@@ -139,13 +155,13 @@ export const BulkUploadModal: React.FC<BulkUploadModalProps> = ({ isOpen, onClos
                                 <span className="text-xs text-green-400 font-mono">✓ Valid Format</span>
                             </div>
                             <pre className="text-sm text-green-400 font-mono leading-relaxed">
-                                {`Role,Tugas
-Marketing Manager,Merancang strategi pemasaran digital
-Marketing Manager,Mengelola kampanye iklan berbayar
-Marketing Manager,Menganalisis data performa kampanye
-HR Manager,Merancang proses rekrutmen end-to-end
-HR Manager,Mengembangkan program pelatihan karyawan
-Financial Controller,Menyusun laporan keuangan bulanan`}
+                                {`Role,Tugas,Unit
+Marketing Manager,Merancang strategi pemasaran digital,Direktorat Komersial > Divisi Pemasaran
+Marketing Manager,Mengelola kampanye iklan berbayar,Direktorat Komersial > Divisi Pemasaran
+Marketing Manager,Menganalisis data performa kampanye,Direktorat Komersial > Divisi Pemasaran
+HR Manager,Merancang proses rekrutmen end-to-end,Direktorat SDM & Umum > Divisi Human Capital
+HR Manager,Mengembangkan program pelatihan karyawan,Direktorat SDM & Umum > Divisi Human Capital
+Financial Controller,Menyusun laporan keuangan bulanan,Direktorat Keuangan > Divisi Akuntansi`}
                             </pre>
                         </div>
 
@@ -158,7 +174,7 @@ Financial Controller,Menyusun laporan keuangan bulanan`}
                                 <div className="flex-1">
                                     <h3 className="font-bold text-blue-900 mb-2">Template Siap Pakai</h3>
                                     <p className="text-sm text-blue-700 mb-4">
-                                        Download template CSV dengan 3 role dan 15 tugas sebagai contoh. Edit sesuai kebutuhan Anda!
+                                        Download template CSV dengan 3 role, 15 tugas dan contoh kolom Unit. Edit sesuai kebutuhan Anda!
                                     </p>
                                     <button
                                         onClick={handleDownloadTemplate}
@@ -178,7 +194,8 @@ Financial Controller,Menyusun laporan keuangan bulanan`}
                                 <div>
                                     <p className="font-semibold text-amber-900 mb-1">Tips Pro:</p>
                                     <p className="text-sm text-amber-800">
-                                        AI akan generate <strong>2 KPI untuk setiap tugas</strong>. Jadi jika Anda upload 15 tugas, akan dihasilkan sekitar <strong>30 KPI</strong> secara otomatis!
+                                        Setiap role diproses terpisah dan memakai <strong>1 token per role</strong>, menghasilkan <strong>10–20 KPI per role</strong>.
+                                        Pilih perusahaan di form Generator agar AI membaca visi, misi dan strategi perusahaan Anda, dan setiap role ter-tag ke unitnya.
                                     </p>
                                 </div>
                             </div>

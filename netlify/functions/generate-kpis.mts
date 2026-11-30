@@ -1,6 +1,7 @@
 import type { Config } from "@netlify/functions";
 import { getCaller, getRouterKey, getServiceClient, json, readModelList, startWorker } from "../lib/server.ts";
 import { MAX_DOC_CHARS, MAX_JOB_CHARS, type Body } from "../lib/kpi.ts";
+import { buildOrgContext } from "../lib/org.ts";
 
 // Starts a KPI generation job. Flow:
 //   1. verify the caller's Supabase session
@@ -51,6 +52,10 @@ export default async (req: Request) => {
     framework: body.framework === "general" ? "general" : "bsc",
   };
 
+  // Company / unit context, built from the caller's own data (ids from other users are ignored).
+  const org = await buildOrgContext(admin, user.id, (body as any).companyId, (body as any).unitId);
+  if ((body as any).companyId && !org) return json(400, { error: "Perusahaan tidak ditemukan." });
+
   await refundStaleJobs(admin, user.id);
 
   // 1 token per request, charged before the model call.
@@ -77,7 +82,20 @@ export default async (req: Request) => {
   const models = await readModelList(admin);
   const { data: job, error: jobError } = await admin
     .from("kpi_jobs")
-    .insert({ user_id: user.id, request: { ...request, models }, model: models[0], spend_tx: spend.transaction_id })
+    .insert({
+      user_id: user.id,
+      model: models[0],
+      spend_tx: spend.transaction_id,
+      request: {
+        ...request,
+        models,
+        orgContext: org?.text ?? null,
+        companyId: org?.companyId ?? null,
+        companyName: org?.companyName ?? null,
+        unitId: org?.unitId ?? null,
+        unitPath: org?.unitPath ?? null,
+      },
+    })
     .select("id")
     .single();
   if (jobError || !job) {
@@ -96,7 +114,13 @@ export default async (req: Request) => {
     return json(502, { error: "Gagal memulai proses AI. Token tidak dipotong." });
   }
 
-  return json(202, { jobId: job.id, status: "pending", models, balance: spend.balance });
+  return json(202, {
+    jobId: job.id,
+    status: "pending",
+    models,
+    balance: spend.balance,
+    org: org ? { companyId: org.companyId, companyName: org.companyName, unitId: org.unitId, unitPath: org.unitPath } : null,
+  });
 };
 
 // A job whose worker died (crash, platform kill) would otherwise keep the token.
